@@ -22,7 +22,7 @@
 | Styling & Icons | `tailwindcss`, `@tailwindcss/postcss`, `lucide-react`, `motion` | `4.3.5`, `4.3.5`, `1.96.0`, `15.0.3` | Tailwind v4 CSS-first `@theme` tokens; shadcn/ui compatible |
 | Forms & Validation | `react-hook-form`, `@hookform/resolvers`, `zod` | `7.94.0`, `7.0.29`, `4.6.7` | End-to-end typed schema validation |
 | Dates, Recurrence, Charts | `date-fns`, `date-fns-tz`, `rrule`, `recharts` | `4.4.0`, `3.2.0`, `2.8.1`, `3.11.3` | RFC 5545 recurrence + DST-safe TZ + editorial charts |
-| Data, Auth & Storage | `firebase`, `firebase-admin` | `13.5.1`, `14.7.0` | Firebase Auth (HTTP-only session cookies), Cloud Firestore, optional Firebase Storage |
+| Data, Auth & Storage | `firebase`, `firebase-admin` | `13.5.1`, `13.10.0` | Firebase Auth (HTTP-only session cookies), Cloud Firestore, optional Firebase Storage |
 | Offline & Push | `dexie`, `web-push` | `4.4.7`, `4.0.0` | IndexedDB sync queue + VAPID Web Push |
 | Optional AI (BYOK) | `ai`, `@ai-sdk/react`, `@ai-sdk/openai`, `@ai-sdk/google`, `@ai-sdk/anthropic` | `7.1.20`, `4.0.216`, `4.0.144`, `4.0.149`, `4.0.128` | Provider-agnostic tool calling + streaming |
 | Testing | `vitest`, `@testing-library/react`, `jsdom`, `@playwright/test` | `5.1.2`, `16.3.3`, `26.1.0`, `1.66.1` | Unit, integration, component, and E2E suites (`jsdom@26.1.0` for Node 22.12 compat) |

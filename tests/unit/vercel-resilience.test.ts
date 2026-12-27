@@ -1,10 +1,13 @@
 // @vitest-environment node
+import { createRequire } from "node:module";
 import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getServerEnv, isFirebaseConfigured } from "@/lib/env";
 import { getAdminAuth } from "@/lib/firebase/admin";
 import { proxy } from "@/proxy";
 import { getAuthenticatedUser } from "@/services/auth/session";
+
+const require = createRequire(import.meta.url);
 
 const mockCookieStore = {
   get: vi.fn(),
@@ -79,5 +82,12 @@ describe("Vercel production resilience (env, Firebase Admin, proxy, session)", (
     expect(protectedRes.headers.get("location")).toBe(
       "https://nyxie-rho.vercel.app/login"
     );
+  });
+
+  it("loads firebase-admin subpaths via CommonJS require without ERR_REQUIRE_ESM", () => {
+    expect(() => require("firebase-admin/app")).not.toThrow();
+    expect(() => require("firebase-admin/auth")).not.toThrow();
+    expect(() => require("firebase-admin/firestore")).not.toThrow();
+    expect(() => require("firebase-admin/storage")).not.toThrow();
   });
 });
