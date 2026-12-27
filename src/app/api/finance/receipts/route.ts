@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import {
@@ -78,7 +79,11 @@ export async function POST(request: NextRequest) {
       throw new AppHttpError("Storage unavailable", 503);
     }
 
-    const diskTarget = path.join(process.cwd(), ".tmp", storagePath);
+    const baseDir =
+      process.env.VERCEL === "1"
+        ? os.tmpdir()
+        : path.join(process.cwd(), ".tmp");
+    const diskTarget = path.join(baseDir, storagePath);
     fs.mkdirSync(path.dirname(diskTarget), { recursive: true });
     fs.writeFileSync(diskTarget, buffer);
 

@@ -21,10 +21,10 @@ export async function getAuthenticatedUser(): Promise<AuthUserSummary | null> {
     const sessionCookie = cookieStore.get(FIREBASE_SESSION_COOKIE)?.value;
     if (!sessionCookie) return null;
 
-    const adminAuth = getAdminAuth();
-    if (!adminAuth) return null;
-
     try {
+      const adminAuth = getAdminAuth();
+      if (!adminAuth) return null;
+
       const decoded = await adminAuth.verifySessionCookie(sessionCookie, true);
       return {
         id: decoded.uid,

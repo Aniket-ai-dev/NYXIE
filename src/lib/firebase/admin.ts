@@ -27,15 +27,23 @@ function getFirebaseAdminApp(): App | null {
     firebaseStorageBucket,
   } = getServerEnv();
 
-  cachedApp = initializeApp({
-    credential: cert({
-      projectId: firebaseProjectId,
-      clientEmail: firebaseClientEmail,
-      privateKey: firebasePrivateKey,
-    }),
-    ...(firebaseStorageBucket ? { storageBucket: firebaseStorageBucket } : {}),
-  });
-  return cachedApp;
+  try {
+    cachedApp = initializeApp({
+      credential: cert({
+        projectId: firebaseProjectId,
+        clientEmail: firebaseClientEmail,
+        privateKey: firebasePrivateKey,
+      }),
+      ...(firebaseStorageBucket ? { storageBucket: firebaseStorageBucket } : {}),
+    });
+    return cachedApp;
+  } catch (error) {
+    console.error(
+      "[firebase-admin] Initialization failed:",
+      error instanceof Error ? error.message : String(error)
+    );
+    return null;
+  }
 }
 
 export function getAdminAuth(): Auth | null {

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { APP_CONFIG } from "@/lib/config";
 import type {
@@ -42,7 +43,11 @@ declare global {
 }
 
 function getStorageFilePath(): string {
-  return path.join(process.cwd(), ".tmp", "lifeos-harness.json");
+  const baseDir =
+    process.env.VERCEL === "1"
+      ? os.tmpdir()
+      : path.join(process.cwd(), ".tmp");
+  return path.join(baseDir, "lifeos-harness.json");
 }
 
 function shouldPersistToDisk(): boolean {

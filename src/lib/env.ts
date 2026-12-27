@@ -1,8 +1,29 @@
+function stripOuterQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 function stripPlaceholder(value: string | undefined, placeholders: string[]): string {
-  const trimmed = value?.trim() ?? "";
+  const trimmed = stripOuterQuotes(value ?? "");
   if (!trimmed) return "";
   if (placeholders.some((p) => trimmed.includes(p))) return "";
   return trimmed;
+}
+
+function normalizePrivateKey(value: string | undefined): string {
+  const cleaned = stripPlaceholder(value, ["YOUR_PRIVATE_KEY"]);
+  if (!cleaned) return "";
+  return cleaned
+    .replace(/\\\\n/g, "\n")
+    .replace(/\\n/g, "\n")
+    .replace(/\r\n/g, "\n");
 }
 
 export function getPublicEnv() {
@@ -36,9 +57,11 @@ export function getPublicEnv() {
   );
 
   const appUrl =
-    process.env.NEXT_PUBLIC_APP_URL?.trim() ?? "http://localhost:3000";
-  const vapidPublicKey =
-    process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim() ?? "";
+    stripOuterQuotes(process.env.NEXT_PUBLIC_APP_URL ?? "") ||
+    "http://localhost:3000";
+  const vapidPublicKey = stripOuterQuotes(
+    process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? ""
+  );
 
   return {
     firebaseApiKey,
@@ -65,10 +88,7 @@ export function getServerEnv() {
     process.env.FIREBASE_CLIENT_EMAIL,
     ["your-service-account", "your-project-id", "firebase-adminsdk-xxxxx"]
   );
-  const firebasePrivateKey = stripPlaceholder(
-    process.env.FIREBASE_PRIVATE_KEY,
-    ["YOUR_PRIVATE_KEY"]
-  ).replace(/\\n/g, "\n");
+  const firebasePrivateKey = normalizePrivateKey(process.env.FIREBASE_PRIVATE_KEY);
   const firebaseStorageBucket =
     stripPlaceholder(process.env.FIREBASE_STORAGE_BUCKET, ["your-project-id"]) ||
     getPublicEnv().firebaseStorageBucket;
@@ -79,11 +99,12 @@ export function getServerEnv() {
     firebaseClientEmail,
     firebasePrivateKey,
     firebaseStorageBucket,
-    encryptionKey: process.env.ENCRYPTION_KEY?.trim() ?? "",
-    vapidPrivateKey: process.env.VAPID_PRIVATE_KEY?.trim() ?? "",
+    encryptionKey: stripOuterQuotes(process.env.ENCRYPTION_KEY ?? ""),
+    vapidPrivateKey: stripOuterQuotes(process.env.VAPID_PRIVATE_KEY ?? ""),
     vapidSubject:
-      process.env.VAPID_SUBJECT?.trim() ?? "mailto:admin@example.com",
-    cronSecret: process.env.CRON_SECRET?.trim() ?? "",
+      stripOuterQuotes(process.env.VAPID_SUBJECT ?? "") ||
+      "mailto:admin@example.com",
+    cronSecret: stripOuterQuotes(process.env.CRON_SECRET ?? ""),
   };
 }
 

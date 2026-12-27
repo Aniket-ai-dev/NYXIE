@@ -47,16 +47,27 @@ export async function proxy(request: NextRequest) {
 
   // Full cryptographic verifySessionCookie happens in getAuthenticatedUser() on Node server routes/RSCs.
   // Proxy checks session cookie presence cleanly without pulling firebase-admin into Edge/Proxy bundles.
-  const sessionCookieName = isFirebaseConfigured()
-    ? FIREBASE_SESSION_COOKIE
-    : LOCAL_SESSION_COOKIE;
-  const hasSessionCookie = Boolean(request.cookies.get(sessionCookieName)?.value);
+  let hasSessionCookie = false;
+  try {
+    const sessionCookieName = isFirebaseConfigured()
+      ? FIREBASE_SESSION_COOKIE
+      : LOCAL_SESSION_COOKIE;
+    hasSessionCookie = Boolean(request.cookies.get(sessionCookieName)?.value);
+  } catch {
+    hasSessionCookie = false;
+  }
 
   if (isProtected && !hasSessionCookie) {
-    return NextResponse.redirect(new URL("/login", request.url));
+    const loginUrl = request.nextUrl.clone();
+    loginUrl.pathname = "/login";
+    loginUrl.search = "";
+    return NextResponse.redirect(loginUrl);
   }
   if (isAuthPage && hasSessionCookie) {
-    return NextResponse.redirect(new URL("/dashboard", request.url));
+    const dashboardUrl = request.nextUrl.clone();
+    dashboardUrl.pathname = "/dashboard";
+    dashboardUrl.search = "";
+    return NextResponse.redirect(dashboardUrl);
   }
 
   return NextResponse.next();
