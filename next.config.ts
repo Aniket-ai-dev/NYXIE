@@ -15,6 +15,7 @@ const frameSrcList = [
   "https://*.firebaseapp.com",
   "https://*.web.app",
   "https://accounts.google.com",
+  "https://vercel.live",
   customAuthOrigin,
 ]
   .filter(Boolean)
@@ -22,11 +23,11 @@ const frameSrcList = [
 
 const cspHeader = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} https://www.googletagmanager.com https://apis.google.com https://www.gstatic.com`,
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https://firebasestorage.googleapis.com https://storage.googleapis.com https://*.google-analytics.com https://*.googleusercontent.com",
-  "font-src 'self' data:",
-  "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com https://firebasestorage.googleapis.com https://*.google-analytics.com https://analytics.google.com https://www.googletagmanager.com https://apis.google.com https://www.gstatic.com https://accounts.google.com",
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} https://www.googletagmanager.com https://apis.google.com https://www.gstatic.com https://vercel.live`,
+  "style-src 'self' 'unsafe-inline' https://vercel.live",
+  "img-src 'self' data: blob: https://firebasestorage.googleapis.com https://storage.googleapis.com https://*.google-analytics.com https://*.googleusercontent.com https://vercel.live https://vercel.com",
+  "font-src 'self' data: https://vercel.live https://assets.vercel.com",
+  "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com https://firebasestorage.googleapis.com https://*.google-analytics.com https://analytics.google.com https://www.googletagmanager.com https://apis.google.com https://www.gstatic.com https://accounts.google.com https://vercel.live https://*.pusher.com wss://*.pusher.com",
   `frame-src ${frameSrcList}`,
   "worker-src 'self'",
   "manifest-src 'self'",

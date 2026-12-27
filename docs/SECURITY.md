@@ -39,7 +39,7 @@ User-supplied API keys (OpenAI, Google Gemini, Anthropic) are protected using No
 ## 5. HTTP, CSP, CSRF, Rate Limiting & Error Handling
 
 - **Security Headers (`next.config.ts`):**
-  - `Content-Security-Policy` allowing Firebase Auth/Firestore origins (`identitytoolkit.googleapis.com`, `securetoken.googleapis.com`, `*.googleapis.com`, `*.firebaseio.com`, `firebasestorage.googleapis.com`) while blocking `frame-ancestors 'none'` and `object-src 'none'`.
+  - `Content-Security-Policy` allowing Firebase Auth/Firestore origins (`identitytoolkit.googleapis.com`, `securetoken.googleapis.com`, `*.googleapis.com`, `*.firebaseio.com`, `firebasestorage.googleapis.com`) and Vercel Live/Toolbar origins (`vercel.live`, `vercel.com`, `assets.vercel.com`, `*.pusher.com`) while blocking `frame-ancestors 'none'`.
   - `X-Frame-Options: DENY`
   - `X-Content-Type-Options: nosniff`
   - `Referrer-Policy: strict-origin-when-cross-origin`
