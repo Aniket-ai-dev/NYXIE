@@ -1,0 +1,38 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Append-only audit logs: owner may read or create, never update/delete from clients
+    match /users/{userId}/audit_logs/{logId} {
+      allow read, create: if isOwner(userId);
+      allow update, delete: if false;
+    }
+
+    // All user-owned subcollections (meta, wallets, budgets, transactions, ration, tasks, routines, reminders,
+    // notification_history, ai_connections, ai_conversations, ai_messages, ai_usage_logs,
+    // food_items, meals, meal_entries, nutrition_logs, habits, habit_logs, goals, goal_milestones, _idempotency)
+    match /users/{userId}/{document=**} {
+      allow read, write: if isOwner(userId);
+    }
+
+    // Top-level notification_jobs for minute-level server scheduler polling
+    match /notification_jobs/{jobId} {
+      allow read: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.user_id == request.auth.uid;
+      allow update, delete: if isSignedIn() && resource.data.user_id == request.auth.uid;
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

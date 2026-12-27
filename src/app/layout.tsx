@@ -1,0 +1,42 @@
+import type { Metadata, Viewport } from "next";
+import "@fontsource-variable/inter";
+import { FirebaseClientInit } from "@/components/pwa/FirebaseClientInit";
+import { APP_CONFIG } from "@/lib/config";
+import "@/styles/globals.css";
+
+export const metadata: Metadata = {
+  title: {
+    default: `${APP_CONFIG.appName} — Your Daily Life Stack`,
+    template: `%s · ${APP_CONFIG.shortName}`,
+  },
+  description: APP_CONFIG.description,
+  applicationName: APP_CONFIG.appName,
+  manifest: "/manifest.json",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: APP_CONFIG.shortName,
+  },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#F4D738",
+};
+
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
+  return (
+    <html lang="en" suppressHydrationWarning>
+      <body className="min-h-screen font-sans antialiased">
+        <FirebaseClientInit />
+        {children}
+      </body>
+    </html>
+  );
+}
