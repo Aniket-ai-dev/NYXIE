@@ -1,25 +1,39 @@
-# NYXIE — Your Daily Life Stack
+<p align="center">
+  <img src="docs/images/nyxie-mascot.png" alt="NYXIE Mascot waving from portal" width="230" />
+</p>
 
-**NYXIE** is a manual-first, offline-ready **Everyday Life & Household Operating System** built as a Progressive Web App (PWA). It replaces fragmented spreadsheets, note apps, expense trackers, to-do lists, habit trackers, and chat threads with one calm, connected Neo-Brutalist workspace.
+<h1 align="center">NYXIE — Your Daily Life Stack</h1>
 
-> **One app replaces five:** Personal Finance (`*_minor` integer precision) · Monthly Ration & Groceries · Daily Timezone-Locked Routines & Tasks · Habits & Goals · Optional Nutrition · Built-In Paragraph Schedule Parser + Optional BYOK AI
+<p align="center">
+  <strong>A manual-first, offline-ready Everyday Life & Household Operating System built as a Neo-Brutalist PWA.</strong><br/>
+  Personal Finance (<code>*_minor</code> integer precision) · Monthly Ration & Groceries · Timezone-Locked Routines & Tasks · Habits & Goals · Optional Nutrition · Built-In Paragraph Schedule Parser + Optional BYOK AI
+</p>
 
-[Explore `/demo` Architecture](#how-nyxie-works) · [App Comparison](#how-nyxie-compares-to-other-apps) · [Tech Stack](#technology-stack) · [How to Use](#how-to-use-nyxie) · [Developer Quickstart](#developer-setup--deployment)
+<p align="center">
+  <a href="#feature-by-feature-showcase">Feature Showcase</a> ·
+  <a href="#how-nyxie-compares-to-other-apps">App Comparison</a> ·
+  <a href="#why-nyxie-is-better">Why NYXIE</a> ·
+  <a href="#how-nyxie-works">Architecture</a> ·
+  <a href="#technology-stack">Tech Stack</a> ·
+  <a href="#how-to-use-nyxie">How to Use</a> ·
+  <a href="#developer-setup--deployment">Developer Setup</a>
+</p>
 
 ---
 
 ## Table of Contents
 
 1. [Why NYXIE Exists](#why-nyxie-exists)
-2. [How NYXIE Compares to Other Apps](#how-nyxie-compares-to-other-apps)
-3. [Why NYXIE Is Better](#why-nyxie-is-better)
-4. [How NYXIE Works](#how-nyxie-works)
-5. [Technology Stack](#technology-stack)
-6. [How to Use NYXIE](#how-to-use-nyxie)
-7. [Developer Setup & Deployment](#developer-setup--deployment)
-8. [Free-Tier vs. Optional Cost Breakdown](#free-tier-vs-optional-cost-breakdown)
-9. [Verification & Testing](#verification--testing)
-10. [Further Documentation](#further-documentation)
+2. [Feature-by-Feature Showcase](#feature-by-feature-showcase)
+3. [How NYXIE Compares to Other Apps](#how-nyxie-compares-to-other-apps)
+4. [Why NYXIE Is Better](#why-nyxie-is-better)
+5. [How NYXIE Works](#how-nyxie-works)
+6. [Technology Stack](#technology-stack)
+7. [How to Use NYXIE](#how-to-use-nyxie)
+8. [Developer Setup & Deployment](#developer-setup--deployment)
+9. [Free-Tier vs. Optional Cost Breakdown](#free-tier-vs-optional-cost-breakdown)
+10. [Verification & Testing](#verification--testing)
+11. [Further Documentation](#further-documentation)
 
 ---
 
@@ -31,6 +45,234 @@ Most people run their day across five disconnected tools: a banking or expense a
 - **Manual-first guarantee:** Every core feature works deterministically with **zero AI key required**.
 - **Connected real-world guardrails:** Planned grocery lists and planned expenses never touch your actual bank balance until you explicitly confirm purchase.
 - **Built for daily reliability:** Offline-capable via IndexedDB + Service Worker, locked to your IANA timezone across Daylight Saving Time (DST) transitions, and exportable as structured JSON anytime.
+
+---
+
+## Feature-by-Feature Showcase
+
+Every module below was captured directly from the live **NYXIE** workspace running on Next.js 16.
+
+### 1. Entry Experience, Interactive `/demo`, Onboarding & Mascot Tour
+
+- **Single-Screen Hero (`/`):** Launches straight into a calm Neo-Brutalist canvas starring the **NYXIE Portal Mascot**, positioning copy, and one-click paths to sign up free or try the no-login `/demo`.
+
+<p align="center">
+  <img src="docs/images/01-landing.png" alt="NYXIE Landing Hero Page" width="960" />
+</p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/02-demo-walkthrough.png" alt="Interactive 10-Step Demo Walkthrough" width="100%" />
+      <br />
+      <strong>10-Step Zero-Signup Sandbox (<code>/demo</code>)</strong><br />
+      Explore every workflow in 60 seconds—switch between Overview, Countdown, Timeline, Finance, Ration checkout, Routines, Habits & Goals, Nutrition, AI Confirmation Gate, and Offline Sync simulation with zero account required.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/03-onboarding.png" alt="NYXIE Onboarding and Module Setup" width="100%" />
+      <br />
+      <strong>Tailored Onboarding (<code>/onboarding</code>)</strong><br />
+      Set your display name, default currency (<code>INR</code>, <code>USD</code>, <code>EUR</code>, <code>GBP</code>, <code>AED</code>, <code>SGD</code>), searchable <strong>434+ IANA timezone</strong> (with one-click <strong>Detect</strong>), monthly budget target, wake/sleep schedule, and active modules.
+    </td>
+  </tr>
+</table>
+
+- **Interactive Mascot Walkthrough (`NyxeCoachMascot`):** Greets first-time users directly over the dashboard workspace and can be replayed anytime via the top-bar **Guide** button to tour enabled modules step by step.
+
+<p align="center">
+  <img src="docs/images/03-mascot-walkthrough.png" alt="Welcome to NYXIE Mascot Walkthrough Overlay" width="960" />
+</p>
+
+---
+
+### 2. Daily Command Center (`/dashboard`) & Unified Calendar (`/calendar`)
+
+- **Daily Command Center (`/dashboard`):** Combines a 7-day Week Strip calendar, a live **Hero Countdown Card** (`Days : Hours : Mins` ticking to your highest-priority obligation with inline completion note), Budget & Ration pulse metrics, the **Urgent & Today** priority queue, a filterable **Unified Timeline** (`Card | Block | Table` views, `Simple` toggle, `ALL | TASKS | ROUTINES | BILLS | REMINDERS`, color tags, quick-add, export), and a bottom **Analytics Strip** (Task Statistics radial gauge, `NYXIE Mix` bubbles, and 4-week activity bars).
+
+<p align="center">
+  <img src="docs/images/04-dashboard-command-center.png" alt="NYXIE Daily Command Center Dashboard" width="960" />
+</p>
+
+- **Unified Calendar (`/calendar`):** Projects all tasks, RFC 5545 routines, bills, and reminders into your chosen IANA timezone across full month and day agendas.
+
+<p align="center">
+  <img src="docs/images/05-calendar.png" alt="NYXIE Monthly Calendar Grid" width="960" />
+</p>
+
+---
+
+### 3. Personal Finance, Budgets & Ledger (`/finance`)
+
+- **Personal Finance Overview (`/finance`):** Tracks wallets (`Bank`, `UPI`, `Cash`, `Card`, `Savings`), integer minor-unit totals (`*_minor` in paise/cents), **Actual Spend** vs. **Actual Income** vs. **Planned & Reserved** separation, actual spending bar charts by category, and the full transaction ledger—including automatic `Ration:` entries from grocery checkouts.
+
+<p align="center">
+  <img src="docs/images/06-finance-overview.png" alt="NYXIE Personal Finance Overview" width="960" />
+</p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/07-finance-budgets.png" alt="NYXIE Budgets Management" width="100%" />
+      <br />
+      <strong>Monthly & Custom Budgets (<code>/finance/budgets</code>)</strong><br />
+      Set period limits, category allocations, and alert thresholds (<code>80%</code> default). Planned commitments stay tracked beside Actual Spend without causing false overspend alerts.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/08-finance-new-tx.png" alt="NYXIE New Transaction Form with Receipt Attachment" width="100%" />
+      <br />
+      <strong>Transactions & Receipts (<code>/finance/transactions/new</code>)</strong><br />
+      Record income, expenses, or transfers as <code>Actual</code>, <code>Planned</code>, or <code>Reserved</code>, bind to any wallet and budget, and attach receipts (<code>PNG/JPG/WEBP/PDF</code> up to 5 MB).
+    </td>
+  </tr>
+</table>
+
+---
+
+### 4. Monthly Ration, Price History & Atomic Checkout (`/ration`)
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/09-ration-hub.png" alt="NYXIE Ration and Grocery Planner Overview" width="100%" />
+      <br />
+      <strong>Ration & Grocery Planner (<code>/ration</code>)</strong><br />
+      Keep planned grocery estimates isolated from Finance budgets until checkout, manage monthly/weekly lists and reusable templates, and review confirmed ration spending.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/09c-ration-products.png" alt="NYXIE Staple Product Catalogue and Price History" width="100%" />
+      <br />
+      <strong>Product Catalogue & Price Memory (<code>/ration/products</code>)</strong><br />
+      Maintain household staples with default quantities, units (<code>kg</code>, <code>litre</code>, <code>packet</code>, <code>dozen</code>), and store references; automatically logs Latest, Min/Max, and Average unit prices on checkout.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/09b-ration-list-detail.png" alt="NYXIE Shopping List Checklist and Cart Toggles" width="100%" />
+      <br />
+      <strong>Interactive Aisle Checklist (<code>/ration/lists/[id]</code>)</strong><br />
+      Quick-pick staples from the Catalogue or add custom items, monitor live estimated totals, and check off items <code>in cart</code> while shopping offline or online.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/10-ration-checkout.png" alt="NYXIE Atomic Confirm Purchase Checkout" width="100%" />
+      <br />
+      <strong>Atomic Purchase Confirmation (<code>/ration/lists/[id]/confirm</code>)</strong><br />
+      Verify the actual bill total, choose the debit wallet and budget, and atomically record price history + debit wallet + create <strong>one</strong> linked Finance expense via <code>Idempotency-Key</code>.
+    </td>
+  </tr>
+</table>
+
+---
+
+### 5. Timezone-Locked Routines, Prioritized Tasks, Reminders & Notifications
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/11-routines.png" alt="NYXIE Daily Routines and Ordered Step Checklists" width="100%" />
+      <br />
+      <strong>Daily & Recurring Routines (<code>/routines</code>)</strong><br />
+      Create RFC 5545 recurring blocks anchored to local wall-clock time (e.g., <code>06:30 Asia/Kolkata</code>), check off ordered steps with minute durations, reorder routines, or pause/resume schedules cleanly.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/12-tasks.png" alt="NYXIE Task Manager with Priority and Color Tags" width="100%" />
+      <br />
+      <strong>Task Manager (<code>/tasks</code>)</strong><br />
+      Track deadlines, 6 pastel color tags, priority tiers (<code>urgent</code>, <code>high</code>, <code>medium</code>, <code>low</code>), optional recurrence, and checklists across <code>Upcoming</code>, <code>Overdue</code>, and <code>Completed</code> tabs with one-click <code>Snooze +1h</code>.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/13-reminders.png" alt="NYXIE Category Reminders" width="100%" />
+      <br />
+      <strong>Timezone-Aware Reminders (<code>/reminders</code>)</strong><br />
+      Schedule one-time or recurring alerts across bills, budgets, water, routines, groceries, habits, and goals with <code>Snooze 30m</code> or <code>Dismiss</code> controls.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/14-notifications.png" alt="NYXIE Notification Center, Quiet Hours and Web Push" width="100%" />
+      <br />
+      <strong>Notification Inbox & Web Push (<code>/notifications</code>)</strong><br />
+      Filter unread alerts, enforce overnight quiet hours, set a daily morning summary time, customize per-category delivery, and subscribe browsers via VAPID Web Push (with explicit Safari/iOS home-screen PWA guidance).
+    </td>
+  </tr>
+</table>
+
+---
+
+### 6. Habits, Personal Goals & Optional Nutrition
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/15-habits.png" alt="NYXIE Habit Tracker with Streaks" width="100%" />
+      <br />
+      <strong>Habit Tracker (<code>/habits</code>)</strong><br />
+      Track boolean (<code>Yes / No</code>), numeric (<code>litres</code>), and timed (<code>mins</code>) daily habits with automatic <strong>Current</strong>, <strong>Best</strong>, and <strong>Total</strong> streak calculations.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/16-goals.png" alt="NYXIE Personal Goals and Milestones" width="100%" />
+      <br />
+      <strong>Personal Goals & Milestones (<code>/goals</code>)</strong><br />
+      Monitor long-term financial, fitness, learning, or personal milestones with live visual progress bars, target deadlines, and incremental progress updates.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/17-nutrition.png" alt="NYXIE Food and Nutrition Targets Dashboard" width="100%" />
+      <br />
+      <strong>Food & Nutrition Log (<code>/nutrition</code>)</strong><br />
+      Optional module with configurable daily calorie, protein, carb, and fat targets, meal-slot logging, and explicit informational estimate disclosures.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/18-nutrition-planner.png" alt="NYXIE Meal Planner to Shopping List Bridge" width="100%" />
+      <br />
+      <strong>Meal Planner → Ration Bridge (<code>/nutrition/planner</code>)</strong><br />
+      Plan meals with structured ingredients (<code>Name:Qty:Unit</code>) and push missing ingredients straight into any Ration shopping list in one click.
+    </td>
+  </tr>
+</table>
+
+---
+
+### 7. Built-In Paragraph Schedule Builder & Optional BYOK AI Vault (`/assistant`, `/settings/ai`)
+
+- **Paragraph Schedule Builder (`/assistant`):** Type or paste a plain-English paragraph describing wake/sleep times, routines, meals, groceries, budgets, and habits, and let the **built-in zero-cost Local Parser** auto-populate every relevant module at once—with auto-module activation (e.g., auto-enabling Nutrition), **Auto-Apply (with Undo)** vs. **Preview First**, per-item **Undo**, and **Undo All**.
+
+<p align="center">
+  <img src="docs/images/19-assistant.png" alt="NYXIE Paragraph Schedule Builder Applying 6 Undoable Actions Across Modules" width="960" />
+</p>
+
+- **Optional BYOK AI Key Vault (`/settings/ai`):** Unlock full conversational tool calling anytime using your own **Google Gemini**, **OpenAI**, or **Anthropic** key encrypted server-side with **AES-256-GCM**, complete with live model discovery/testing, Dashboard Insight toggle, and full AI tool invocation audit logs.
+
+<p align="center">
+  <img src="docs/images/20-ai-vault.png" alt="NYXIE AES-256-GCM Encrypted BYOK AI Provider Vault" width="960" />
+</p>
+
+---
+
+### 8. Multi-Theme Engine, 434+ IANA Timezones, Privacy & Export (`/settings`, `/profile`)
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/21-settings-dark.png" alt="NYXIE Settings in Neo-Brutalist Dark Mode with 434+ IANA Timezones" width="100%" />
+      <br />
+      <strong>Neo-Brutalist Dark & 434+ IANA Timezones (<code>/settings</code>)</strong><br />
+      Switch effortlessly across <strong>Neo-Brutalist Cream</strong>, <strong>Neo-Brutalist Dark</strong>, and <strong>High Contrast</strong>, search all 434+ IANA timezones (or auto-detect), toggle compact density, and enable/disable modules cleanly.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/22-dashboard-high-contrast.png" alt="NYXIE Dashboard in High Contrast Accessibility Mode" width="100%" />
+      <br />
+      <strong>High Contrast Accessibility Mode (<code>/dashboard</code>)</strong><br />
+      Designed for maximum legibility with stark contrast borders, pure surfaces, and preserved semantic color tags across every timeline card, countdown badge, and panel.
+    </td>
+  </tr>
+</table>
+
+- **Profile, JSON Backup & Security Audit Trail (`/profile`):** Export your entire workspace as portable JSON (`GET /api/export`, encrypted AI keys redacted), clear all saved data while staying signed in (`CLEAR`), permanently cascade-delete your account (`DELETE`), and inspect timestamped **Recent Security Audit Events**.
+
+<p align="center">
+  <img src="docs/images/23-profile-export.png" alt="NYXIE Profile, JSON Export, Data Reset and Audit Trail" width="960" />
+</p>
 
 ---
 
@@ -52,7 +294,7 @@ Most people run their day across five disconnected tools: a banking or expense a
 ## Why NYXIE Is Better
 
 ### 1. Connected App-to-App Workflows (Not Dead Silos)
-- **Nutrition → Ration:** Add ingredients from planned meals in `MealPlannerClient.tsx` (`src/app/(dashboard)/nutrition/planner/MealPlannerClient.tsx`) straight into your shopping list without touching your budget.
+- **Nutrition → Ration:** Add ingredients from planned meals in `src/app/(dashboard)/nutrition/planner/MealPlannerClient.tsx` straight into your shopping list without touching your budget.
 - **Ration → Finance:** Track staple unit prices across stores, check off items in the aisle, and tap **Confirm Purchase** to atomically mark items purchased, record price history, update your chosen wallet, and log **one** actual Finance transaction.
 - **Tasks + Routines + Bills + Reminders → Unified Timeline:** Everything converges into one `Card | Block | Table` schedule view with a live `Days : Hours : Mins` Hero Countdown for your highest-priority item.
 
