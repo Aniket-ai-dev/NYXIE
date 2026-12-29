@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Badge,
@@ -22,6 +22,7 @@ import type { ActionState } from "@/services/auth/actions";
 import { saveNotificationPreferencesAction } from "./actions";
 
 const initialState: ActionState = { status: "idle" };
+const SW_READY_TIMEOUT_MS = 10_000;
 
 const CATEGORIES: ReminderCategory[] = [
   "routine",
@@ -38,27 +39,209 @@ const CATEGORIES: ReminderCategory[] = [
   "daily_summary",
 ];
 
-function urlBase64ToUint8Array(base64String: string): Uint8Array {
+type PushStatusState =
+  | "checking"
+  | "not_supported"
+  | "permission_default"
+  | "permission_denied"
+  | "not_subscribed"
+  | "subscribing"
+  | "subscribed"
+  | "failed";
+
+interface PushStatusApiPayload {
+  vapidPublicKey: string;
+  vapidConfigured: boolean;
+  vapidKeyPairValid: boolean;
+  vapidIssue: string | null;
+  pushEnabled: boolean;
+  activeSubscriptionCount: number;
+  subscriptions: Array<{
+    id: string;
+    endpoint_hash: string;
+    endpoint_host: string;
+    user_agent: string;
+    updated_at: string;
+  }>;
+}
+
+interface PushDiagnostics {
+  secureContext: boolean;
+  hasNotificationApi: boolean;
+  hasServiceWorkerApi: boolean;
+  hasPushManagerApi: boolean;
+  permission: NotificationPermission | "unsupported";
+  swState: string;
+  swScope: string;
+  localSubscriptionPresent: boolean;
+  localEndpointHost: string;
+  vapidKeyMatch: boolean | null;
+  serverSynced: boolean | null;
+  lastError: string | null;
+  lastTestSummary: string | null;
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
   const rawData = atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
   for (let i = 0; i < rawData.length; ++i) {
     outputArray[i] = rawData.charCodeAt(i);
   }
   return outputArray;
 }
 
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function getSafeEndpointHost(endpoint: string): string {
+  try {
+    return new URL(endpoint).hostname || "unknown";
+  } catch {
+    return "invalid-url";
+  }
+}
+
+async function sha256Hex(value: string): Promise<string | null> {
+  try {
+    if (typeof crypto === "undefined" || !crypto.subtle) return null;
+    const encoded = new TextEncoder().encode(value);
+    const digest = await crypto.subtle.digest("SHA-256", encoded);
+    return Array.from(new Uint8Array(digest))
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return null;
+  }
+}
+
+function getBrowserSupport() {
+  if (typeof window === "undefined") {
+    return {
+      secureContext: false,
+      hasNotificationApi: false,
+      hasServiceWorkerApi: false,
+      hasPushManagerApi: false,
+      supported: false,
+    };
+  }
+  const hasNotificationApi = "Notification" in window;
+  const hasServiceWorkerApi = "serviceWorker" in navigator;
+  const hasPushManagerApi = "PushManager" in window;
+  const secureContext = window.isSecureContext !== false;
+  return {
+    secureContext,
+    hasNotificationApi,
+    hasServiceWorkerApi,
+    hasPushManagerApi,
+    supported:
+      secureContext &&
+      hasNotificationApi &&
+      hasServiceWorkerApi &&
+      hasPushManagerApi,
+  };
+}
+
+async function waitForServiceWorkerReady(
+  timeoutMs = SW_READY_TIMEOUT_MS
+): Promise<ServiceWorkerRegistration> {
+  let reg = await navigator.serviceWorker.getRegistration("/");
+  if (!reg) {
+    reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  } else {
+    reg.update().catch(() => {
+      // Non-fatal update attempt
+    });
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new Error(
+              "Service worker did not become ready within 10 seconds. Check that /sw.js loads cleanly and reload the page."
+            )
+          );
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function parseErrorResponse(
+  res: Response,
+  fallback: string
+): Promise<string> {
+  try {
+    const data = (await res.json()) as {
+      error?: string;
+      code?: string;
+      issues?: Array<{ path?: string; message?: string }>;
+    };
+    const issueMsg = data.issues?.[0]?.message;
+    const base = issueMsg
+      ? `${data.error ?? fallback} (${issueMsg})`
+      : (data.error ?? fallback);
+    return data.code ? `${base} [${data.code}, HTTP ${res.status}]` : `${base} [HTTP ${res.status}]`;
+  } catch {
+    return `${fallback} [HTTP ${res.status}]`;
+  }
+}
+
+function getPushBadge(state: PushStatusState): {
+  label: string;
+  tone: "olive" | "gold" | "danger" | "neutral" | "sky";
+} {
+  switch (state) {
+    case "subscribed":
+      return { label: "Subscribed", tone: "olive" };
+    case "subscribing":
+      return { label: "Subscribing", tone: "sky" };
+    case "not_supported":
+      return { label: "Not supported", tone: "neutral" };
+    case "permission_default":
+    case "permission_denied":
+      return { label: "Permission not granted", tone: "gold" };
+    case "failed":
+      return { label: "Subscription failed", tone: "danger" };
+    case "checking":
+      return { label: "Checking status...", tone: "neutral" };
+    case "not_subscribed":
+    default:
+      return { label: "Not subscribed", tone: "neutral" };
+  }
+}
+
 export function NotificationsClient({
   notifications,
   preferences,
-  vapidPublicKey,
-  pushSubscriptionCount,
+  vapidPublicKey: initialVapidPublicKey,
+  vapidConfigured: initialVapidConfigured = Boolean(initialVapidPublicKey),
+  vapidKeyPairValid: initialVapidKeyPairValid = Boolean(initialVapidPublicKey),
+  vapidIssue: initialVapidIssue = null,
+  pushSubscriptionCount: initialSubscriptionCount,
+  initialSubscriptionHashes = [],
 }: {
   notifications: NotificationHistoryRow[];
   preferences: NotificationPreferencesRow;
   vapidPublicKey: string;
+  vapidConfigured?: boolean;
+  vapidKeyPairValid?: boolean;
+  vapidIssue?: string | null;
   pushSubscriptionCount: number;
+  initialSubscriptionHashes?: string[];
 }) {
   const router = useRouter();
   const [prefState, prefAction, savingPrefs] = useActionState(
@@ -66,8 +249,47 @@ export function NotificationsClient({
     initialState
   );
   const [categoryFilter, setCategoryFilter] = useState("");
-  const [pushMessage, setPushMessage] = useState<string | null>(null);
+  const [pushStatus, setPushStatus] = useState<PushStatusState>("checking");
+  const [pushBanner, setPushBanner] = useState<{
+    tone: "info" | "success" | "error";
+    message: string;
+  } | null>(null);
   const [subscribing, setSubscribing] = useState(false);
+  const [unsubscribing, setUnsubscribing] = useState(false);
+  const [testingPush, setTestingPush] = useState(false);
+  const [refreshingStatus, setRefreshingStatus] = useState(false);
+
+  const [vapidPublicKey, setVapidPublicKey] = useState(initialVapidPublicKey);
+  const [vapidConfigured, setVapidConfigured] = useState(
+    initialVapidConfigured
+  );
+  const [vapidKeyPairValid, setVapidKeyPairValid] = useState(
+    initialVapidKeyPairValid
+  );
+  const [vapidIssue, setVapidIssue] = useState<string | null>(
+    initialVapidIssue
+  );
+  const [activeSubCount, setActiveSubCount] = useState(
+    initialSubscriptionCount
+  );
+  const [serverSubHashes, setServerSubHashes] = useState<string[]>(
+    initialSubscriptionHashes
+  );
+  const [diagnostics, setDiagnostics] = useState<PushDiagnostics>({
+    secureContext: true,
+    hasNotificationApi: false,
+    hasServiceWorkerApi: false,
+    hasPushManagerApi: false,
+    permission: "unsupported",
+    swState: "unknown",
+    swScope: "—",
+    localSubscriptionPresent: false,
+    localEndpointHost: "—",
+    vapidKeyMatch: null,
+    serverSynced: null,
+    lastError: null,
+    lastTestSummary: null,
+  });
 
   const [inAppEnabled, setInAppEnabled] = useState(preferences.in_app_enabled);
   const [pushEnabled, setPushEnabled] = useState(preferences.push_enabled);
@@ -96,6 +318,173 @@ export function NotificationsClient({
     }
     return map;
   });
+
+  const refreshPushStatus = useCallback(
+    async (options?: { fetchServer?: boolean }) => {
+      const support = getBrowserSupport();
+      const shouldFetchServer = options?.fetchServer !== false;
+
+      let currentVapidKey = vapidPublicKey;
+      let currentHashes = serverSubHashes;
+      let currentVapidConfigured = vapidConfigured;
+      let currentVapidValid = vapidKeyPairValid;
+      let currentVapidIssue = vapidIssue;
+      let currentPushEnabled = pushEnabled;
+      let currentSubCount = activeSubCount;
+
+      if (shouldFetchServer) {
+        try {
+          const res = await fetch("/api/push/subscribe", {
+            method: "GET",
+            cache: "no-store",
+          });
+          if (res.ok) {
+            const data = (await res.json()) as PushStatusApiPayload;
+            currentVapidKey = data.vapidPublicKey;
+            currentVapidConfigured = data.vapidConfigured;
+            currentVapidValid = data.vapidKeyPairValid;
+            currentVapidIssue = data.vapidIssue;
+            currentPushEnabled = data.pushEnabled;
+            currentSubCount = data.activeSubscriptionCount;
+            currentHashes = data.subscriptions.map((s) => s.endpoint_hash);
+
+            setVapidPublicKey(currentVapidKey);
+            setVapidConfigured(currentVapidConfigured);
+            setVapidKeyPairValid(currentVapidValid);
+            setVapidIssue(currentVapidIssue);
+            setPushEnabled(currentPushEnabled);
+            setActiveSubCount(currentSubCount);
+            setServerSubHashes(currentHashes);
+          }
+        } catch {
+          // Keep SSR values if offline or request fails transiently
+        }
+      }
+
+      if (!support.supported) {
+        setPushStatus("not_supported");
+        setDiagnostics((prev) => ({
+          ...prev,
+          secureContext: support.secureContext,
+          hasNotificationApi: support.hasNotificationApi,
+          hasServiceWorkerApi: support.hasServiceWorkerApi,
+          hasPushManagerApi: support.hasPushManagerApi,
+          permission: support.hasNotificationApi
+            ? Notification.permission
+            : "unsupported",
+          swState: "unavailable",
+          swScope: "—",
+          localSubscriptionPresent: false,
+          localEndpointHost: "—",
+          vapidKeyMatch: null,
+          serverSynced: null,
+        }));
+        return;
+      }
+
+      const permission = Notification.permission;
+      let swState = "not_registered";
+      let swScope = "—";
+      let localSub: PushSubscription | null = null;
+      let vapidKeyMatch: boolean | null = null;
+      let serverSynced: boolean | null = null;
+      let statusError: string | null = null;
+
+      try {
+        const reg = await navigator.serviceWorker.getRegistration("/");
+        if (reg) {
+          swScope = reg.scope;
+          swState = reg.active
+            ? `active (${reg.active.state})`
+            : reg.installing
+              ? "installing"
+              : reg.waiting
+                ? "waiting"
+                : "registered";
+          localSub = await reg.pushManager.getSubscription();
+        }
+      } catch (err) {
+        statusError =
+          err instanceof Error
+            ? err.message
+            : "Could not inspect service worker registration.";
+      }
+
+      if (localSub) {
+        if (currentVapidKey && localSub.options?.applicationServerKey) {
+          try {
+            const expectedBytes = urlBase64ToUint8Array(currentVapidKey);
+            const actualBytes = new Uint8Array(
+              localSub.options.applicationServerKey
+            );
+            vapidKeyMatch = bytesEqual(actualBytes, expectedBytes);
+          } catch {
+            vapidKeyMatch = false;
+          }
+        }
+        const localHash = await sha256Hex(localSub.endpoint);
+        serverSynced = localHash ? currentHashes.includes(localHash) : null;
+      }
+
+      setDiagnostics((prev) => ({
+        ...prev,
+        secureContext: support.secureContext,
+        hasNotificationApi: support.hasNotificationApi,
+        hasServiceWorkerApi: support.hasServiceWorkerApi,
+        hasPushManagerApi: support.hasPushManagerApi,
+        permission,
+        swState,
+        swScope,
+        localSubscriptionPresent: Boolean(localSub),
+        localEndpointHost: localSub
+          ? getSafeEndpointHost(localSub.endpoint)
+          : "—",
+        vapidKeyMatch,
+        serverSynced,
+        lastError: statusError,
+      }));
+
+      if (permission === "denied") {
+        setPushStatus("permission_denied");
+      } else if (permission === "default") {
+        setPushStatus("permission_default");
+      } else if (statusError) {
+        setPushStatus("failed");
+      } else if (
+        localSub &&
+        vapidKeyMatch !== false &&
+        serverSynced === true
+      ) {
+        setPushStatus("subscribed");
+      } else {
+        setPushStatus("not_subscribed");
+      }
+    },
+    [
+      activeSubCount,
+      pushEnabled,
+      serverSubHashes,
+      vapidConfigured,
+      vapidIssue,
+      vapidKeyPairValid,
+      vapidPublicKey,
+    ]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      await Promise.resolve();
+      if (!cancelled) {
+        await refreshPushStatus({ fetchServer: false });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // Run initial browser capability check on mount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (prefState.status === "success") {
@@ -128,88 +517,539 @@ export function NotificationsClient({
     router.refresh();
   }
 
-  async function enableBrowserPush() {
-    setPushMessage(null);
-    if (
-      typeof window === "undefined" ||
-      !("Notification" in window) ||
-      !("serviceWorker" in navigator)
-    ) {
-      setPushMessage("Web Push is not supported in this browser environment.");
-      return;
-    }
-    if (!vapidPublicKey) {
-      setPushMessage(
-        "VAPID public key is not configured yet. Add NEXT_PUBLIC_VAPID_PUBLIC_KEY in environment settings."
-      );
-      return;
-    }
-    setSubscribing(true);
+  async function handleRefreshStatusClick() {
+    setRefreshingStatus(true);
+    setPushBanner(null);
     try {
-      const permission = await Notification.requestPermission();
-      if (permission !== "granted") {
-        setPushMessage("Notification permission was not granted.");
+      await refreshPushStatus({ fetchServer: true });
+    } finally {
+      setRefreshingStatus(false);
+    }
+  }
+
+  async function enableBrowserPush() {
+    setPushBanner(null);
+    const support = getBrowserSupport();
+    if (!support.supported) {
+      setPushStatus("not_supported");
+      const reason = !support.secureContext
+        ? "Web Push requires HTTPS (or localhost)."
+        : "This browser does not support Notification, Service Worker, and PushManager APIs.";
+      setPushBanner({ tone: "error", message: reason });
+      setDiagnostics((prev) => ({
+        ...prev,
+        secureContext: support.secureContext,
+        hasNotificationApi: support.hasNotificationApi,
+        hasServiceWorkerApi: support.hasServiceWorkerApi,
+        hasPushManagerApi: support.hasPushManagerApi,
+        lastError: reason,
+      }));
+      return;
+    }
+
+    setSubscribing(true);
+    setPushStatus("subscribing");
+
+    try {
+      let activeVapidKey = vapidPublicKey;
+      let serverConfigured = vapidConfigured;
+      let serverKeyValid = vapidKeyPairValid;
+      let serverIssue = vapidIssue;
+
+      // Refresh server VAPID status if SSR value was absent or invalid
+      if (!activeVapidKey || !serverConfigured || !serverKeyValid) {
+        const statusRes = await fetch("/api/push/subscribe", {
+          method: "GET",
+          cache: "no-store",
+        });
+        if (statusRes.ok) {
+          const statusJson = (await statusRes.json()) as PushStatusApiPayload;
+          activeVapidKey = statusJson.vapidPublicKey;
+          serverConfigured = statusJson.vapidConfigured;
+          serverKeyValid = statusJson.vapidKeyPairValid;
+          serverIssue = statusJson.vapidIssue;
+          setVapidPublicKey(activeVapidKey);
+          setVapidConfigured(serverConfigured);
+          setVapidKeyPairValid(serverKeyValid);
+          setVapidIssue(serverIssue);
+        }
+      }
+
+      if (!activeVapidKey || !serverConfigured) {
+        throw new Error(
+          `VAPID public key is not configured on the server (${serverIssue ?? "MISSING_PUBLIC_KEY"}). Add NEXT_PUBLIC_VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, and VAPID_SUBJECT in environment settings and redeploy.`
+        );
+      }
+      if (!serverKeyValid) {
+        throw new Error(
+          `Server VAPID configuration is invalid (${serverIssue ?? "KEY_PAIR_MISMATCH"}). Verify NEXT_PUBLIC_VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY match and redeploy.`
+        );
+      }
+
+      // Request notification permission strictly from the button click gesture
+      const permission =
+        Notification.permission === "granted"
+          ? "granted"
+          : await Notification.requestPermission();
+
+      if (permission === "denied") {
+        setPushStatus("permission_denied");
+        const msg =
+          "Notification permission is blocked in browser settings. On Android Chrome, tap the lock/tune icon in the address bar → Permissions → Notifications → Allow, then retry.";
+        setPushBanner({ tone: "error", message: msg });
+        setDiagnostics((prev) => ({ ...prev, permission, lastError: msg }));
         return;
       }
-      const registration = await navigator.serviceWorker.ready;
-      const keyBytes = urlBase64ToUint8Array(vapidPublicKey);
-      const sub = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: keyBytes.buffer as ArrayBuffer,
-      });
+
+      if (permission !== "granted") {
+        setPushStatus("permission_default");
+        const msg =
+          "Notification permission was dismissed. Tap Enable Browser Push again and choose Allow.";
+        setPushBanner({ tone: "info", message: msg });
+        setDiagnostics((prev) => ({ ...prev, permission, lastError: msg }));
+        return;
+      }
+
+      const registration = await waitForServiceWorkerReady();
+      const keyBytes = urlBase64ToUint8Array(activeVapidKey);
+
+      let sub = await registration.pushManager.getSubscription();
+      if (sub && sub.options?.applicationServerKey) {
+        const currentKeyBytes = new Uint8Array(
+          sub.options.applicationServerKey
+        );
+        if (!bytesEqual(currentKeyBytes, keyBytes)) {
+          // Existing subscription uses a stale/different VAPID key; replace it cleanly.
+          const oldEndpoint = sub.endpoint;
+          await sub.unsubscribe();
+          await fetch("/api/push/subscribe", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ endpoint: oldEndpoint }),
+          }).catch(() => {});
+          sub = null;
+        }
+      }
+
+      if (!sub) {
+        sub = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: keyBytes,
+        });
+      }
+
       const json = sub.toJSON();
+      const p256dh = json.keys?.p256dh ?? "";
+      const auth = json.keys?.auth ?? "";
+      if (!sub.endpoint || !p256dh || !auth) {
+        throw new Error(
+          "Browser returned an incomplete push subscription (missing encryption keys)."
+        );
+      }
+
       const res = await fetch("/api/push/subscribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           endpoint: sub.endpoint,
-          keys: {
-            p256dh: json.keys?.p256dh ?? "",
-            auth: json.keys?.auth ?? "",
-          },
+          keys: { p256dh, auth },
+          userAgent: navigator.userAgent.slice(0, 300),
         }),
       });
-      if (!res.ok) throw new Error("Subscription registration failed.");
-      setPushMessage("Push subscription registered for this device.");
+
+      if (!res.ok) {
+        const errMsg = await parseErrorResponse(
+          res,
+          "Subscription registration failed."
+        );
+        throw new Error(errMsg);
+      }
+
+      const saved = (await res.json()) as {
+        subscription: { endpoint_hash: string; endpoint_host: string };
+        pushEnabled: boolean;
+        activeSubscriptionCount: number;
+      };
+
+      setPushEnabled(saved.pushEnabled);
+      setActiveSubCount(saved.activeSubscriptionCount);
+      setServerSubHashes((prev) =>
+        prev.includes(saved.subscription.endpoint_hash)
+          ? prev
+          : [...prev, saved.subscription.endpoint_hash]
+      );
+      setPushStatus("subscribed");
+      setPushBanner({
+        tone: "success",
+        message:
+          "Subscribed and synced with NYXIE. Web Push delivery is enabled for this device.",
+      });
+      setDiagnostics((prev) => ({
+        ...prev,
+        permission: "granted",
+        swScope: registration.scope,
+        swState: registration.active
+          ? `active (${registration.active.state})`
+          : "registered",
+        localSubscriptionPresent: true,
+        localEndpointHost: saved.subscription.endpoint_host,
+        vapidKeyMatch: true,
+        serverSynced: true,
+        lastError: null,
+      }));
       router.refresh();
     } catch (err) {
-      setPushMessage(
-        err instanceof Error ? err.message : "Could not subscribe to push."
-      );
+      const msg =
+        err instanceof Error ? err.message : "Could not subscribe to Web Push.";
+      setPushStatus("failed");
+      setPushBanner({ tone: "error", message: msg });
+      setDiagnostics((prev) => ({ ...prev, lastError: msg }));
+      console.error("[push] Subscribe failed:", msg);
     } finally {
       setSubscribing(false);
     }
   }
 
+  async function unsubscribeThisDevice() {
+    setUnsubscribing(true);
+    setPushBanner(null);
+    try {
+      let endpoint: string | null = null;
+      if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration("/");
+        const sub = reg ? await reg.pushManager.getSubscription() : null;
+        if (sub) {
+          endpoint = sub.endpoint;
+          await sub.unsubscribe();
+        }
+      }
+
+      if (endpoint) {
+        const res = await fetch("/api/push/subscribe", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ endpoint }),
+        });
+        if (!res.ok) {
+          throw new Error(
+            await parseErrorResponse(res, "Server unsubscribe failed.")
+          );
+        }
+        const data = (await res.json()) as { activeSubscriptionCount: number };
+        const hash = await sha256Hex(endpoint);
+        setActiveSubCount(data.activeSubscriptionCount);
+        if (hash) {
+          setServerSubHashes((prev) => prev.filter((h) => h !== hash));
+        }
+      }
+
+      setPushStatus(
+        typeof window !== "undefined" && "Notification" in window
+          ? Notification.permission === "denied"
+            ? "permission_denied"
+            : Notification.permission === "default"
+              ? "permission_default"
+              : "not_subscribed"
+          : "not_supported"
+      );
+      setPushBanner({
+        tone: "info",
+        message: "This device has been unsubscribed from Web Push.",
+      });
+      setDiagnostics((prev) => ({
+        ...prev,
+        localSubscriptionPresent: false,
+        localEndpointHost: "—",
+        vapidKeyMatch: null,
+        serverSynced: false,
+        lastError: null,
+      }));
+      router.refresh();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Could not unsubscribe this device.";
+      setPushBanner({ tone: "error", message: msg });
+      setDiagnostics((prev) => ({ ...prev, lastError: msg }));
+    } finally {
+      setUnsubscribing(false);
+    }
+  }
+
+  async function sendTestNotification() {
+    setTestingPush(true);
+    setPushBanner(null);
+    try {
+      let localEndpoint: string | undefined;
+      if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration("/");
+        const sub = reg ? await reg.pushManager.getSubscription() : null;
+        if (sub) localEndpoint = sub.endpoint;
+      }
+
+      const res = await fetch("/api/push/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "NYXIE Test Notification",
+          body: "Web Push is working! Tap to open NYXIE Notifications.",
+          url: "/notifications",
+          ...(localEndpoint ? { endpoint: localEndpoint } : {}),
+        }),
+      });
+
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        code?: string;
+        deliveredCount?: number;
+        expiredCount?: number;
+        failedCount?: number;
+        results?: Array<{ endpointHost: string; statusCode: number; error?: string }>;
+      };
+
+      if (!res.ok) {
+        const detail = data.error ?? `Test notification failed [HTTP ${res.status}].`;
+        setPushBanner({ tone: "error", message: detail });
+        setDiagnostics((prev) => ({
+          ...prev,
+          lastError: detail,
+          lastTestSummary: `Failed (HTTP ${res.status})`,
+        }));
+        if ((data.expiredCount ?? 0) > 0) {
+          await refreshPushStatus({ fetchServer: true });
+        }
+        return;
+      }
+
+      const summary = `Accepted by push service for ${data.deliveredCount ?? 0} device(s)${
+        data.expiredCount ? ` · removed ${data.expiredCount} expired` : ""
+      }${data.failedCount ? ` · ${data.failedCount} failed` : ""}.`;
+      setPushBanner({
+        tone: "success",
+        message: `${summary} Check your notification shade (works in background too).`,
+      });
+      setDiagnostics((prev) => ({
+        ...prev,
+        lastError: null,
+        lastTestSummary: summary,
+      }));
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Failed to send test notification.";
+      setPushBanner({ tone: "error", message: msg });
+      setDiagnostics((prev) => ({
+        ...prev,
+        lastError: msg,
+        lastTestSummary: "Request error",
+      }));
+    } finally {
+      setTestingPush(false);
+    }
+  }
+
+  const badge = getPushBadge(pushStatus);
+  const canSendTest =
+    !testingPush &&
+    !subscribing &&
+    (pushStatus === "subscribed" || activeSubCount > 0);
+  const serverVapidBroken = !vapidConfigured || !vapidKeyPairValid;
+
   return (
     <div className="space-y-6">
       {/* Web Push & iOS/iPadOS Guidance */}
-      <EditorialCard className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold">Web Push & Device Delivery</h2>
+      <EditorialCard className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-semibold">
+                Web Push &amp; Device Delivery
+              </h2>
+              <Badge tone={badge.tone}>{badge.label}</Badge>
+            </div>
             <p className="text-xs text-[var(--text-secondary)]">
-              Active device subscriptions: {pushSubscriptionCount} · Scheduled via
-              server cron &amp; Cloud Firestore
+              Active device subscriptions: {activeSubCount} · Push delivery:{" "}
+              <strong>{pushEnabled ? "Enabled" : "Disabled"}</strong> ·
+              Scheduled via server cron &amp; Cloud Firestore
             </p>
           </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={subscribing}
-            onClick={enableBrowserPush}
-          >
-            {subscribing ? "Connecting..." : "Enable Browser Push"}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant={pushStatus === "subscribed" ? "secondary" : "primary"}
+              size="sm"
+              disabled={subscribing || unsubscribing || pushStatus === "not_supported"}
+              onClick={enableBrowserPush}
+            >
+              {subscribing
+                ? "Subscribing..."
+                : pushStatus === "subscribed"
+                  ? "Re-sync Subscription"
+                  : "Enable Browser Push"}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={!canSendTest}
+              onClick={sendTestNotification}
+            >
+              {testingPush ? "Sending..." : "Test Notification"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={refreshingStatus || subscribing}
+              onClick={handleRefreshStatusClick}
+            >
+              {refreshingStatus ? "Refreshing..." : "Refresh Status"}
+            </Button>
+            {diagnostics.localSubscriptionPresent ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={unsubscribing || subscribing}
+                onClick={unsubscribeThisDevice}
+              >
+                {unsubscribing ? "Removing..." : "Unsubscribe"}
+              </Button>
+            ) : null}
+          </div>
         </div>
-        {pushMessage ? <StatusBanner tone="info" message={pushMessage} /> : null}
+
+        {serverVapidBroken ? (
+          <StatusBanner
+            tone="error"
+            message={`Server VAPID configuration issue (${vapidIssue ?? "NOT_CONFIGURED"}). Ensure NEXT_PUBLIC_VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, and VAPID_SUBJECT are set on the server and redeployed.`}
+          />
+        ) : null}
+
+        {pushStatus === "permission_denied" ? (
+          <StatusBanner
+            tone="error"
+            message="Notification permission is denied in this browser. On Android Chrome, tap the icon beside the URL → Permissions → Notifications → Allow, then tap Refresh Status and Enable Browser Push."
+          />
+        ) : null}
+
+        {pushStatus === "subscribed" && !pushEnabled ? (
+          <StatusBanner
+            tone="info"
+            message="This device is subscribed, but Web Push Notifications is currently unchecked in preferences below. Enable it or click Re-sync Subscription."
+          />
+        ) : null}
+
+        {diagnostics.vapidKeyMatch === false ? (
+          <StatusBanner
+            tone="info"
+            message="This browser holds a subscription created with a different VAPID public key. Click Enable Browser Push / Re-sync to replace it cleanly."
+          />
+        ) : null}
+
+        {pushBanner ? (
+          <StatusBanner tone={pushBanner.tone} message={pushBanner.message} />
+        ) : null}
+
+        <details className="rounded-xl border-2 border-[var(--border-subtle)] bg-[var(--bg-cream)] px-3.5 py-2.5 text-xs">
+          <summary className="cursor-pointer font-bold text-[var(--text-primary)]">
+            Web Push Diagnostics
+          </summary>
+          <dl className="mt-2.5 grid gap-x-6 gap-y-1.5 sm:grid-cols-2 text-[var(--text-secondary)]">
+            <div>
+              <dt className="inline font-semibold text-[var(--text-primary)]">
+                Secure context:{" "}
+              </dt>
+              <dd className="inline">{diagnostics.secureContext ? "Yes" : "No"}</dd>
+            </div>
+            <div>
+              <dt className="inline font-semibold text-[var(--text-primary)]">
+                Permission:{" "}
+              </dt>
+              <dd className="inline">{diagnostics.permission}</dd>
+            </div>
+            <div>
+              <dt className="inline font-semibold text-[var(--text-primary)]">
+                APIs (Notif / SW / Push):{" "}
+              </dt>
+              <dd className="inline">
+                {diagnostics.hasNotificationApi ? "Yes" : "No"} /{" "}
+                {diagnostics.hasServiceWorkerApi ? "Yes" : "No"} /{" "}
+                {diagnostics.hasPushManagerApi ? "Yes" : "No"}
+              </dd>
+            </div>
+            <div>
+              <dt className="inline font-semibold text-[var(--text-primary)]">
+                Service Worker:{" "}
+              </dt>
+              <dd className="inline">
+                {diagnostics.swState} ({diagnostics.swScope})
+              </dd>
+            </div>
+            <div>
+              <dt className="inline font-semibold text-[var(--text-primary)]">
+                Local subscription:{" "}
+              </dt>
+              <dd className="inline">
+                {diagnostics.localSubscriptionPresent
+                  ? `Yes (${diagnostics.localEndpointHost})`
+                  : "No"}
+              </dd>
+            </div>
+            <div>
+              <dt className="inline font-semibold text-[var(--text-primary)]">
+                VAPID key match / Server synced:{" "}
+              </dt>
+              <dd className="inline">
+                {diagnostics.vapidKeyMatch === null
+                  ? "—"
+                  : diagnostics.vapidKeyMatch
+                    ? "Yes"
+                    : "Mismatch"}{" "}
+                /{" "}
+                {diagnostics.serverSynced === null
+                  ? "—"
+                  : diagnostics.serverSynced
+                    ? "Yes"
+                    : "No"}
+              </dd>
+            </div>
+            <div>
+              <dt className="inline font-semibold text-[var(--text-primary)]">
+                Server VAPID:{" "}
+              </dt>
+              <dd className="inline">
+                {vapidConfigured && vapidKeyPairValid
+                  ? "Valid"
+                  : vapidIssue ?? "Not configured"}
+              </dd>
+            </div>
+            <div>
+              <dt className="inline font-semibold text-[var(--text-primary)]">
+                Last test result:{" "}
+              </dt>
+              <dd className="inline">{diagnostics.lastTestSummary ?? "—"}</dd>
+            </div>
+            {diagnostics.lastError ? (
+              <div className="sm:col-span-2">
+                <dt className="inline font-semibold text-[var(--text-primary)]">
+                  Last error:{" "}
+                </dt>
+                <dd className="inline">{diagnostics.lastError}</dd>
+              </div>
+            ) : null}
+          </dl>
+        </details>
+
         <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-          <strong>iOS / iPadOS Note:</strong> Apple requires installing this PWA
-          to your Home Screen first (Safari Share → &ldquo;Add to Home Screen&rdquo;,
-          iOS 16.4+) before granting notification permission. Browser PWAs do
-          not guarantee native OS alarm-clock wakeups under aggressive battery
-          saver modes.
+          <strong>Android Chrome:</strong> Allow notifications for Chrome or the
+          installed NYXIE PWA and disable aggressive battery restrictions if
+          alerts are delayed. <strong>iOS / iPadOS Note:</strong> Apple requires
+          installing this PWA to your Home Screen first (Safari Share →
+          &ldquo;Add to Home Screen&rdquo;, iOS 16.4+) before granting
+          notification permission. Browser PWAs do not guarantee native OS
+          alarm-clock wakeups under battery saver modes.
         </p>
       </EditorialCard>
 

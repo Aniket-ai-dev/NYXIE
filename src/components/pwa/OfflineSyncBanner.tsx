@@ -69,12 +69,25 @@ export function OfflineSyncBanner() {
 
   useEffect(() => {
     if ("serviceWorker" in navigator) {
-      if (process.env.NODE_ENV === "production") {
-        navigator.serviceWorker.register("/sw.js").catch(() => {
-          // Ignore SW errors in restricted browser contexts
-        });
+      const shouldRegisterSw =
+        process.env.NODE_ENV === "production" ||
+        process.env.NEXT_PUBLIC_ENABLE_DEV_SW === "1";
+      if (shouldRegisterSw) {
+        navigator.serviceWorker
+          .register("/sw.js", { scope: "/" })
+          .then((reg) => {
+            reg.update().catch(() => {
+              // Non-fatal update check failure
+            });
+          })
+          .catch((err) => {
+            console.warn(
+              "[pwa] Service worker registration failed:",
+              err instanceof Error ? err.message : String(err)
+            );
+          });
       } else {
-        // Prevent stale dev JS/CSS chunk caching in next dev
+        // Prevent stale dev JS/CSS chunk caching in next dev unless opted in via NEXT_PUBLIC_ENABLE_DEV_SW=1
         navigator.serviceWorker
           .getRegistrations()
           .then((regs) => Promise.all(regs.map((r) => r.unregister())))

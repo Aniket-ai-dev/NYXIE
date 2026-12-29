@@ -1,0 +1,13 @@
+name = "nyxie-cron"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[triggers]
+crons = ["* * * * *"]
+
+# Set secrets before deploying (never commit secrets here):
+#   npx wrangler secret put NYXIE_APP_URL
+#   npx wrangler secret put CRON_SECRET
+#
+# Deploy:
+#   npx wrangler deploy --config workers/nyxie-cron/wrangler.toml

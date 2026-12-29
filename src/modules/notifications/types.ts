@@ -12,6 +12,16 @@ export interface PushSubscriptionRow {
   updated_at: string;
 }
 
+export interface MaskedPushSubscription {
+  id: string;
+  endpoint_hash: string;
+  endpoint_host: string;
+  user_agent: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface NotificationPreferencesRow {
   id: string;
   user_id: string;

@@ -38,6 +38,7 @@ const cspHeader = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  serverExternalPackages: ["web-push"],
   images: {
     unoptimized: true,
   },
@@ -70,6 +71,10 @@ const nextConfig: NextConfig = {
           {
             key: "Content-Type",
             value: "application/javascript; charset=utf-8",
+          },
+          {
+            key: "Service-Worker-Allowed",
+            value: "/",
           },
         ],
       },

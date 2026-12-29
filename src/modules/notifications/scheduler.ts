@@ -21,13 +21,47 @@ import {
   loadHarnessState,
   mutateHarnessCollection,
 } from "@/services/database/harness";
-import { sendWebPushNotification } from "./push";
+import {
+  getEndpointHost,
+  getVapidStatus,
+  sendWebPushNotification,
+  type VapidIssueCode,
+  type WebPushSendResult,
+} from "./push";
 import type {
+  MaskedPushSubscription,
   NotificationHistoryRow,
   NotificationJobRow,
   NotificationPreferencesRow,
   PushSubscriptionRow,
 } from "./types";
+
+const MAX_PUSH_ATTEMPTS = 3;
+const PUSH_RETRY_DELAY_MS = 5 * 60_000;
+const NON_RETRYABLE_PUSH_CODES = new Set([
+  "VAPID_NOT_CONFIGURED",
+  "VAPID_KEY_MISMATCH",
+  "VAPID_AUTH_REJECTED",
+  "INVALID_SUBSCRIPTION",
+]);
+
+export function hashEndpoint(endpoint: string): string {
+  return hashIdempotencyKey(endpoint);
+}
+
+export function maskPushSubscription(
+  sub: PushSubscriptionRow
+): MaskedPushSubscription {
+  return {
+    id: sub.id,
+    endpoint_hash: hashEndpoint(sub.endpoint),
+    endpoint_host: getEndpointHost(sub.endpoint),
+    user_agent: sub.user_agent,
+    is_active: sub.is_active,
+    created_at: sub.created_at,
+    updated_at: sub.updated_at,
+  };
+}
 
 const DEFAULT_CATEGORY_SETTINGS: Record<ReminderCategory, boolean> = {
   routine: true,
@@ -213,13 +247,16 @@ export async function saveNotificationPreferences(
 
 export async function registerPushSubscription(
   userId: string,
-  input: { endpoint: string; p256dh: string; auth: string; userAgent?: string }
+  input: { endpoint: string; p256dh: string; auth: string; userAgent?: string },
+  options?: { enablePushPreference?: boolean }
 ): Promise<PushSubscriptionRow> {
   const now = new Date().toISOString();
+  const docId = hashEndpoint(input.endpoint);
+  let saved: PushSubscriptionRow;
+
   if (isFirebaseConfigured()) {
     const db = getAdminDb();
     if (!db) throw new AppHttpError("Firestore unavailable", 503);
-    const docId = hashIdempotencyKey(input.endpoint);
     const ref = userCollection(db, userId, "push_subscriptions").doc(docId);
     const snap = await ref.get();
     const next: PushSubscriptionRow = {
@@ -236,7 +273,78 @@ export async function registerPushSubscription(
       updated_at: now,
     };
     await ref.set(next);
-    return next;
+    saved = next;
+  } else if (!isLocalHarnessAllowed()) {
+    throw new AppHttpError("Database unavailable", 503);
+  } else {
+    saved = mutateHarnessCollection<PushSubscriptionRow>(
+      "push_subscriptions",
+      userId,
+      (allRows) => {
+        const existing = allRows.find(
+          (s) => s.user_id === userId && s.endpoint === input.endpoint
+        );
+        const next: PushSubscriptionRow = {
+          id: existing?.id ?? docId,
+          user_id: userId,
+          endpoint: input.endpoint,
+          p256dh: input.p256dh,
+          auth: input.auth,
+          user_agent: sanitizePlainText(input.userAgent ?? "", 300),
+          is_active: true,
+          created_at: existing?.created_at ?? now,
+          updated_at: now,
+        };
+        return {
+          nextRows: [
+            ...allRows.filter(
+              (s) => !(s.user_id === userId && s.endpoint === input.endpoint)
+            ),
+            next,
+          ],
+          result: next,
+        };
+      }
+    ) as PushSubscriptionRow;
+  }
+
+  if (options?.enablePushPreference) {
+    const prefs = await getNotificationPreferences(userId);
+    if (!prefs.push_enabled) {
+      await saveNotificationPreferences(userId, {
+        push_enabled: true,
+        in_app_enabled: prefs.in_app_enabled,
+        quiet_hours_enabled: prefs.quiet_hours_enabled,
+        quiet_start_local: prefs.quiet_start_local,
+        quiet_end_local: prefs.quiet_end_local,
+        timezone: prefs.timezone,
+        daily_summary_enabled: prefs.daily_summary_enabled,
+        daily_summary_time_local: prefs.daily_summary_time_local,
+        category_settings: prefs.category_settings,
+      });
+    }
+  }
+
+  return saved;
+}
+
+export async function deactivatePushSubscription(
+  userId: string,
+  endpoint: string
+): Promise<boolean> {
+  const now = new Date().toISOString();
+  const docId = hashEndpoint(endpoint);
+
+  if (isFirebaseConfigured()) {
+    const db = getAdminDb();
+    if (!db) throw new AppHttpError("Firestore unavailable", 503);
+    const ref = userCollection(db, userId, "push_subscriptions").doc(docId);
+    const snap = await ref.get();
+    if (!snap.exists) return false;
+    const data = snap.data() as PushSubscriptionRow;
+    if (!data.is_active) return false;
+    await ref.update({ is_active: false, updated_at: now });
+    return true;
   }
 
   if (!isLocalHarnessAllowed()) {
@@ -247,31 +355,153 @@ export async function registerPushSubscription(
     "push_subscriptions",
     userId,
     (allRows) => {
-      const existing = allRows.find(
-        (s) => s.user_id === userId && s.endpoint === input.endpoint
-      );
-      const next: PushSubscriptionRow = {
-        id: existing?.id ?? crypto.randomUUID(),
-        user_id: userId,
-        endpoint: input.endpoint,
-        p256dh: input.p256dh,
-        auth: input.auth,
-        user_agent: sanitizePlainText(input.userAgent ?? "", 300),
-        is_active: true,
-        created_at: existing?.created_at ?? now,
-        updated_at: now,
-      };
-      return {
-        nextRows: [
-          ...allRows.filter(
-            (s) => !(s.user_id === userId && s.endpoint === input.endpoint)
-          ),
-          next,
-        ],
-        result: next,
-      };
+      let changed = false;
+      const nextRows = allRows.map((s) => {
+        if (s.user_id === userId && s.endpoint === endpoint && s.is_active) {
+          changed = true;
+          return { ...s, is_active: false, updated_at: now };
+        }
+        return s;
+      });
+      return { nextRows, result: changed };
     }
-  ) as PushSubscriptionRow;
+  ) as boolean;
+}
+
+async function markSubscriptionInactiveById(
+  userId: string,
+  subId: string,
+  nowIso: string
+): Promise<void> {
+  if (isFirebaseConfigured()) {
+    const db = getAdminDb();
+    if (!db) return;
+    await userCollection(db, userId, "push_subscriptions")
+      .doc(subId)
+      .update({ is_active: false, updated_at: nowIso });
+    return;
+  }
+  if (!isLocalHarnessAllowed()) return;
+  mutateHarnessCollection<PushSubscriptionRow>(
+    "push_subscriptions",
+    userId,
+    (allRows) => ({
+      nextRows: allRows.map((s) =>
+        s.user_id === userId && s.id === subId
+          ? { ...s, is_active: false, updated_at: nowIso }
+          : s
+      ),
+      result: true,
+    })
+  );
+}
+
+export interface TestPushOutcome {
+  ok: boolean;
+  reason:
+    | "VAPID_NOT_CONFIGURED"
+    | "VAPID_KEY_MISMATCH"
+    | "NO_ACTIVE_SUBSCRIPTION"
+    | "PUSH_FAILED"
+    | null;
+  issue: VapidIssueCode | null;
+  attempted: number;
+  deliveredCount: number;
+  expiredCount: number;
+  failedCount: number;
+  results: WebPushSendResult[];
+}
+
+export async function sendTestPushToUser(
+  userId: string,
+  input?: { title?: string; body?: string; url?: string; endpoint?: string }
+): Promise<TestPushOutcome> {
+  const vapid = getVapidStatus();
+  if (!vapid.configured) {
+    return {
+      ok: false,
+      reason: "VAPID_NOT_CONFIGURED",
+      issue: vapid.issue,
+      attempted: 0,
+      deliveredCount: 0,
+      expiredCount: 0,
+      failedCount: 0,
+      results: [],
+    };
+  }
+  if (!vapid.keyPairValid) {
+    return {
+      ok: false,
+      reason: "VAPID_KEY_MISMATCH",
+      issue: vapid.issue,
+      attempted: 0,
+      deliveredCount: 0,
+      expiredCount: 0,
+      failedCount: 0,
+      results: [],
+    };
+  }
+
+  const allActive = await listPushSubscriptions(userId);
+  const targets = input?.endpoint
+    ? allActive.filter((s) => s.endpoint === input.endpoint)
+    : allActive;
+
+  if (targets.length === 0) {
+    return {
+      ok: false,
+      reason: "NO_ACTIVE_SUBSCRIPTION",
+      issue: null,
+      attempted: 0,
+      deliveredCount: 0,
+      expiredCount: 0,
+      failedCount: 0,
+      results: [],
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const title = sanitizePlainText(input?.title ?? "NYXIE Test Notification", 120);
+  const body = sanitizePlainText(
+    input?.body ??
+      "Web Push is connected on this device. Tapping opens NYXIE notifications.",
+    300
+  );
+  const url = input?.url ?? "/notifications";
+  const tag = `nyxie-test-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+
+  const results: WebPushSendResult[] = [];
+  let deliveredCount = 0;
+  let expiredCount = 0;
+  let failedCount = 0;
+
+  for (const sub of targets) {
+    const res = await sendWebPushNotification(
+      sub,
+      { title, body, url, tag },
+      { urgency: "high", ttl: 300 }
+    );
+    results.push(res);
+    if (res.delivered) {
+      deliveredCount++;
+    } else if (res.gone) {
+      expiredCount++;
+      await markSubscriptionInactiveById(userId, sub.id, nowIso);
+    } else {
+      failedCount++;
+    }
+  }
+
+  return {
+    ok: deliveredCount > 0,
+    reason: deliveredCount > 0 ? null : "PUSH_FAILED",
+    issue: null,
+    attempted: targets.length,
+    deliveredCount,
+    expiredCount,
+    failedCount,
+    results,
+  };
 }
 
 export async function listPushSubscriptions(
@@ -377,6 +607,85 @@ export async function enqueueNotificationJob(input: {
   ) as { job: NotificationJobRow; deduplicated: boolean };
 }
 
+interface PushDispatchOutcome {
+  delivered: number;
+  expired: number;
+  failed: number;
+  noActiveSubs: boolean;
+  shouldRetry: boolean;
+  lastError: string | null;
+}
+
+async function deliverJobToUserPushSubscriptions(
+  job: NotificationJobRow,
+  nowIso: string
+): Promise<PushDispatchOutcome> {
+  const subs = await listPushSubscriptions(job.user_id);
+  if (subs.length === 0) {
+    console.warn("[notifications] push_enabled=true but no active subscriptions", {
+      jobId: job.id,
+      userIdHash: hashIdempotencyKey(job.user_id).slice(0, 12),
+    });
+    return {
+      delivered: 0,
+      expired: 0,
+      failed: 0,
+      noActiveSubs: true,
+      shouldRetry: false,
+      lastError: "NO_ACTIVE_SUBSCRIPTIONS",
+    };
+  }
+
+  const actionUrl =
+    (job.payload?.actionUrl as string | undefined) ?? "/notifications";
+  let delivered = 0;
+  let expired = 0;
+  let failed = 0;
+  let anyRetryableFailure = false;
+  let lastError: string | null = null;
+
+  for (const sub of subs) {
+    const pushResult = await sendWebPushNotification(sub, {
+      title: job.title,
+      body: job.body,
+      url: actionUrl,
+      tag: job.dedupe_key,
+    });
+    if (pushResult.delivered) {
+      delivered++;
+    } else if (pushResult.gone) {
+      expired++;
+      await markSubscriptionInactiveById(job.user_id, sub.id, nowIso);
+    } else {
+      failed++;
+      lastError = pushResult.error ?? pushResult.errorCode ?? "PUSH_FAILED";
+      if (
+        !pushResult.errorCode ||
+        !NON_RETRYABLE_PUSH_CODES.has(pushResult.errorCode)
+      ) {
+        anyRetryableFailure = true;
+      }
+    }
+  }
+
+  if (delivered === 0 && expired === subs.length) {
+    lastError = "ALL_SUBSCRIPTIONS_EXPIRED";
+  }
+
+  return {
+    delivered,
+    expired,
+    failed,
+    noActiveSubs: false,
+    shouldRetry:
+      delivered === 0 &&
+      failed > 0 &&
+      anyRetryableFailure &&
+      job.attempts < MAX_PUSH_ATTEMPTS,
+    lastError,
+  };
+}
+
 export async function dispatchDueNotificationJobs(
   now: Date = new Date()
 ): Promise<{
@@ -384,8 +693,14 @@ export async function dispatchDueNotificationJobs(
   sentCount: number;
   deferredCount: number;
   skippedCount: number;
+  failedCount: number;
+  retriedCount: number;
+  pushSentCount: number;
+  pushFailedCount: number;
+  expiredRemovedCount: number;
 }> {
   const nowIso = now.toISOString();
+  const retryAtIso = new Date(now.getTime() + PUSH_RETRY_DELAY_MS).toISOString();
 
   if (isFirebaseConfigured()) {
     const db = getAdminDb();
@@ -407,100 +722,185 @@ export async function dispatchDueNotificationJobs(
     ]);
 
     const jobDocs = [...pendingSnap.docs, ...deferredSnap.docs];
+    let processed = 0;
     let sentCount = 0;
     let deferredCount = 0;
     let skippedCount = 0;
+    let failedCount = 0;
+    let retriedCount = 0;
+    let pushSentCount = 0;
+    let pushFailedCount = 0;
+    let expiredRemovedCount = 0;
 
     for (const jobDoc of jobDocs) {
-      const job = jobDoc.data() as NotificationJobRow;
-      const prefs = await getNotificationPreferences(job.user_id);
-
-      if (prefs.category_settings?.[job.category] === false) {
-        await jobDoc.ref.update({ status: "cancelled", updated_at: nowIso });
-        skippedCount++;
-        continue;
-      }
-
-      const quietExitUtc = computeNextQuietExitUtc(now, prefs);
-      if (quietExitUtc) {
-        await jobDoc.ref.update({
-          status: "deferred",
-          scheduled_for: quietExitUtc,
+      // Atomically claim the job so overlapping cron invocations cannot duplicate push sends.
+      const claimedJob = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(jobDoc.ref);
+        if (!snap.exists) return null;
+        const fresh = snap.data() as NotificationJobRow;
+        if (
+          (fresh.status !== "pending" && fresh.status !== "deferred") ||
+          fresh.scheduled_for > nowIso
+        ) {
+          return null;
+        }
+        const nextAttempts = (fresh.attempts ?? 0) + 1;
+        tx.update(jobDoc.ref, {
+          status: "processing",
+          attempts: nextAttempts,
           updated_at: nowIso,
         });
-        deferredCount++;
-        continue;
-      }
-
-      if (prefs.in_app_enabled) {
-        const historyId = hashIdempotencyKey(job.dedupe_key);
-        const histRef = userCollection(
-          db,
-          job.user_id,
-          "notification_history"
-        ).doc(historyId);
-        await db.runTransaction(async (tx) => {
-          const histSnap = await tx.get(histRef);
-          if (!histSnap.exists) {
-            const historyRow: NotificationHistoryRow = {
-              id: historyId,
-              user_id: job.user_id,
-              job_id: job.id,
-              category: job.category,
-              title: job.title,
-              body: job.body,
-              action_url:
-                (job.payload?.actionUrl as string | undefined) ??
-                "/notifications",
-              is_read: false,
-              read_at: null,
-              snoozed_until: null,
-              dismissed_at: null,
-              dedupe_key: job.dedupe_key,
-              created_at: nowIso,
-            };
-            tx.set(histRef, historyRow);
-          }
-        });
-      }
-
-      if (prefs.push_enabled) {
-        const subs = await listPushSubscriptions(job.user_id);
-        for (const sub of subs) {
-          const pushResult = await sendWebPushNotification(sub, {
-            title: job.title,
-            body: job.body,
-            url:
-              (job.payload?.actionUrl as string | undefined) ??
-              "/notifications",
-            tag: job.dedupe_key,
-          });
-          if (pushResult.gone) {
-            await userCollection(db, job.user_id, "push_subscriptions")
-              .doc(sub.id)
-              .update({ is_active: false, updated_at: nowIso });
-          }
-        }
-      }
-
-      await jobDoc.ref.update({
-        status: "sent",
-        attempts: job.attempts + 1,
-        updated_at: nowIso,
+        return { ...fresh, attempts: nextAttempts };
       });
-      sentCount++;
+
+      if (!claimedJob) continue;
+      processed++;
+
+      try {
+        const prefs = await getNotificationPreferences(claimedJob.user_id);
+
+        if (prefs.category_settings?.[claimedJob.category] === false) {
+          await jobDoc.ref.update({
+            status: "cancelled",
+            last_error: null,
+            updated_at: nowIso,
+          });
+          skippedCount++;
+          continue;
+        }
+
+        const quietExitUtc = computeNextQuietExitUtc(now, prefs);
+        if (quietExitUtc) {
+          await jobDoc.ref.update({
+            status: "deferred",
+            scheduled_for: quietExitUtc,
+            attempts: Math.max(0, claimedJob.attempts - 1),
+            updated_at: nowIso,
+          });
+          deferredCount++;
+          continue;
+        }
+
+        if (prefs.in_app_enabled) {
+          const historyId = hashIdempotencyKey(claimedJob.dedupe_key);
+          const histRef = userCollection(
+            db,
+            claimedJob.user_id,
+            "notification_history"
+          ).doc(historyId);
+          await db.runTransaction(async (tx) => {
+            const histSnap = await tx.get(histRef);
+            if (!histSnap.exists) {
+              const historyRow: NotificationHistoryRow = {
+                id: historyId,
+                user_id: claimedJob.user_id,
+                job_id: claimedJob.id,
+                category: claimedJob.category,
+                title: claimedJob.title,
+                body: claimedJob.body,
+                action_url:
+                  (claimedJob.payload?.actionUrl as string | undefined) ??
+                  "/notifications",
+                is_read: false,
+                read_at: null,
+                snoozed_until: null,
+                dismissed_at: null,
+                dedupe_key: claimedJob.dedupe_key,
+                created_at: nowIso,
+              };
+              tx.set(histRef, historyRow);
+            }
+          });
+        }
+
+        if (prefs.push_enabled) {
+          const pushOutcome = await deliverJobToUserPushSubscriptions(
+            claimedJob,
+            nowIso
+          );
+          pushSentCount += pushOutcome.delivered;
+          pushFailedCount += pushOutcome.failed;
+          expiredRemovedCount += pushOutcome.expired;
+
+          if (pushOutcome.shouldRetry) {
+            await jobDoc.ref.update({
+              status: "pending",
+              scheduled_for: retryAtIso,
+              last_error: pushOutcome.lastError,
+              updated_at: nowIso,
+            });
+            retriedCount++;
+          } else if (
+            pushOutcome.delivered === 0 &&
+            (pushOutcome.failed > 0 ||
+              (!prefs.in_app_enabled &&
+                (pushOutcome.noActiveSubs || pushOutcome.expired > 0)))
+          ) {
+            await jobDoc.ref.update({
+              status: "failed",
+              last_error: pushOutcome.lastError,
+              updated_at: nowIso,
+            });
+            failedCount++;
+          } else {
+            await jobDoc.ref.update({
+              status: "sent",
+              last_error: pushOutcome.lastError,
+              updated_at: nowIso,
+            });
+            sentCount++;
+          }
+        } else {
+          await jobDoc.ref.update({
+            status: "sent",
+            last_error: null,
+            updated_at: nowIso,
+          });
+          sentCount++;
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "DISPATCH_ERROR";
+        console.error("[notifications] Job dispatch failed", {
+          jobId: claimedJob.id,
+          error: message,
+        });
+        const retryable = claimedJob.attempts < MAX_PUSH_ATTEMPTS;
+        await jobDoc.ref.update({
+          status: retryable ? "pending" : "failed",
+          ...(retryable ? { scheduled_for: retryAtIso } : {}),
+          last_error: message.slice(0, 220),
+          updated_at: nowIso,
+        });
+        if (retryable) retriedCount++;
+        else failedCount++;
+      }
     }
 
     return {
-      processed: jobDocs.length,
+      processed,
       sentCount,
       deferredCount,
       skippedCount,
+      failedCount,
+      retriedCount,
+      pushSentCount,
+      pushFailedCount,
+      expiredRemovedCount,
     };
   }
 
   if (!isLocalHarnessAllowed()) {
-    return { processed: 0, sentCount: 0, deferredCount: 0, skippedCount: 0 };
+    return {
+      processed: 0,
+      sentCount: 0,
+      deferredCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      retriedCount: 0,
+      pushSentCount: 0,
+      pushFailedCount: 0,
+      expiredRemovedCount: 0,
+    };
   }
 
   const state = loadHarnessState();
@@ -512,40 +912,238 @@ export async function dispatchDueNotificationJobs(
       j.scheduled_for <= nowIso
   );
 
+  let processed = 0;
   let sentCount = 0;
   let deferredCount = 0;
   let skippedCount = 0;
+  let failedCount = 0;
+  let retriedCount = 0;
+  let pushSentCount = 0;
+  let pushFailedCount = 0;
+  let expiredRemovedCount = 0;
 
   for (const job of dueJobs) {
-    const prefs = await getNotificationPreferences(job.user_id);
+    // Atomically claim the job in the local harness as well.
+    const claimedJob = mutateHarnessCollection<NotificationJobRow>(
+      "notification_jobs",
+      job.user_id,
+      (rows) => {
+        const fresh = rows.find((r) => r.id === job.id);
+        if (
+          !fresh ||
+          (fresh.status !== "pending" && fresh.status !== "deferred") ||
+          fresh.scheduled_for > nowIso
+        ) {
+          return { nextRows: rows, result: null };
+        }
+        const claimed: NotificationJobRow = {
+          ...fresh,
+          status: "processing",
+          attempts: (fresh.attempts ?? 0) + 1,
+          updated_at: nowIso,
+        };
+        return {
+          nextRows: rows.map((r) => (r.id === job.id ? claimed : r)),
+          result: claimed,
+        };
+      }
+    ) as NotificationJobRow | null;
 
-    if (prefs.category_settings?.[job.category] === false) {
+    if (!claimedJob) continue;
+    processed++;
+
+    try {
+      const prefs = await getNotificationPreferences(claimedJob.user_id);
+
+      if (prefs.category_settings?.[claimedJob.category] === false) {
+        mutateHarnessCollection<NotificationJobRow>(
+          "notification_jobs",
+          claimedJob.user_id,
+          (rows) => ({
+            nextRows: rows.map((r) =>
+              r.id === claimedJob.id
+                ? {
+                    ...r,
+                    status: "cancelled",
+                    last_error: null,
+                    updated_at: nowIso,
+                  }
+                : r
+            ),
+            result: true,
+          })
+        );
+        skippedCount++;
+        continue;
+      }
+
+      const quietExitUtc = computeNextQuietExitUtc(now, prefs);
+      if (quietExitUtc) {
+        mutateHarnessCollection<NotificationJobRow>(
+          "notification_jobs",
+          claimedJob.user_id,
+          (rows) => ({
+            nextRows: rows.map((r) =>
+              r.id === claimedJob.id
+                ? {
+                    ...r,
+                    status: "deferred",
+                    scheduled_for: quietExitUtc,
+                    attempts: Math.max(0, claimedJob.attempts - 1),
+                    updated_at: nowIso,
+                  }
+                : r
+            ),
+            result: true,
+          })
+        );
+        deferredCount++;
+        continue;
+      }
+
+      if (prefs.in_app_enabled) {
+        const historyId = hashIdempotencyKey(claimedJob.dedupe_key);
+        mutateHarnessCollection<NotificationHistoryRow>(
+          "notification_history",
+          claimedJob.user_id,
+          (rows, userRows) => {
+            const dup = userRows.some(
+              (h) => h.id === historyId || h.dedupe_key === claimedJob.dedupe_key
+            );
+            if (dup) return { nextRows: rows, result: false };
+            const historyRow: NotificationHistoryRow = {
+              id: historyId,
+              user_id: claimedJob.user_id,
+              job_id: claimedJob.id,
+              category: claimedJob.category,
+              title: claimedJob.title,
+              body: claimedJob.body,
+              action_url:
+                (claimedJob.payload?.actionUrl as string | undefined) ??
+                "/notifications",
+              is_read: false,
+              read_at: null,
+              snoozed_until: null,
+              dismissed_at: null,
+              dedupe_key: claimedJob.dedupe_key,
+              created_at: nowIso,
+            };
+            return { nextRows: [...rows, historyRow], result: true };
+          }
+        );
+      }
+
+      if (prefs.push_enabled) {
+        const pushOutcome = await deliverJobToUserPushSubscriptions(
+          claimedJob,
+          nowIso
+        );
+        pushSentCount += pushOutcome.delivered;
+        pushFailedCount += pushOutcome.failed;
+        expiredRemovedCount += pushOutcome.expired;
+
+        if (pushOutcome.shouldRetry) {
+          mutateHarnessCollection<NotificationJobRow>(
+            "notification_jobs",
+            claimedJob.user_id,
+            (rows) => ({
+              nextRows: rows.map((r) =>
+                r.id === claimedJob.id
+                  ? {
+                      ...r,
+                      status: "pending",
+                      scheduled_for: retryAtIso,
+                      last_error: pushOutcome.lastError,
+                      updated_at: nowIso,
+                    }
+                  : r
+              ),
+              result: true,
+            })
+          );
+          retriedCount++;
+        } else if (
+          pushOutcome.delivered === 0 &&
+          (pushOutcome.failed > 0 ||
+            (!prefs.in_app_enabled &&
+              (pushOutcome.noActiveSubs || pushOutcome.expired > 0)))
+        ) {
+          mutateHarnessCollection<NotificationJobRow>(
+            "notification_jobs",
+            claimedJob.user_id,
+            (rows) => ({
+              nextRows: rows.map((r) =>
+                r.id === claimedJob.id
+                  ? {
+                      ...r,
+                      status: "failed",
+                      last_error: pushOutcome.lastError,
+                      updated_at: nowIso,
+                    }
+                  : r
+              ),
+              result: true,
+            })
+          );
+          failedCount++;
+        } else {
+          mutateHarnessCollection<NotificationJobRow>(
+            "notification_jobs",
+            claimedJob.user_id,
+            (rows) => ({
+              nextRows: rows.map((r) =>
+                r.id === claimedJob.id
+                  ? {
+                      ...r,
+                      status: "sent",
+                      last_error: pushOutcome.lastError,
+                      updated_at: nowIso,
+                    }
+                  : r
+              ),
+              result: true,
+            })
+          );
+          sentCount++;
+        }
+      } else {
+        mutateHarnessCollection<NotificationJobRow>(
+          "notification_jobs",
+          claimedJob.user_id,
+          (rows) => ({
+            nextRows: rows.map((r) =>
+              r.id === claimedJob.id
+                ? {
+                    ...r,
+                    status: "sent",
+                    last_error: null,
+                    updated_at: nowIso,
+                  }
+                : r
+            ),
+            result: true,
+          })
+        );
+        sentCount++;
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "DISPATCH_ERROR";
+      console.error("[notifications] Job dispatch failed", {
+        jobId: claimedJob.id,
+        error: message,
+      });
+      const retryable = claimedJob.attempts < MAX_PUSH_ATTEMPTS;
       mutateHarnessCollection<NotificationJobRow>(
         "notification_jobs",
-        job.user_id,
+        claimedJob.user_id,
         (rows) => ({
           nextRows: rows.map((r) =>
-            r.id === job.id ? { ...r, status: "cancelled", updated_at: nowIso } : r
-          ),
-          result: true,
-        })
-      );
-      skippedCount++;
-      continue;
-    }
-
-    const quietExitUtc = computeNextQuietExitUtc(now, prefs);
-    if (quietExitUtc) {
-      mutateHarnessCollection<NotificationJobRow>(
-        "notification_jobs",
-        job.user_id,
-        (rows) => ({
-          nextRows: rows.map((r) =>
-            r.id === job.id
+            r.id === claimedJob.id
               ? {
                   ...r,
-                  status: "deferred",
-                  scheduled_for: quietExitUtc,
+                  status: retryable ? "pending" : "failed",
+                  ...(retryable ? { scheduled_for: retryAtIso } : {}),
+                  last_error: message.slice(0, 220),
                   updated_at: nowIso,
                 }
               : r
@@ -553,63 +1151,21 @@ export async function dispatchDueNotificationJobs(
           result: true,
         })
       );
-      deferredCount++;
-      continue;
+      if (retryable) retriedCount++;
+      else failedCount++;
     }
-
-    if (prefs.in_app_enabled) {
-      mutateHarnessCollection<NotificationHistoryRow>(
-        "notification_history",
-        job.user_id,
-        (rows, userRows) => {
-          const dup = userRows.some((h) => h.dedupe_key === job.dedupe_key);
-          if (dup) return { nextRows: rows, result: false };
-          const historyRow: NotificationHistoryRow = {
-            id: crypto.randomUUID(),
-            user_id: job.user_id,
-            job_id: job.id,
-            category: job.category,
-            title: job.title,
-            body: job.body,
-            action_url:
-              (job.payload?.actionUrl as string | undefined) ?? "/notifications",
-            is_read: false,
-            read_at: null,
-            snoozed_until: null,
-            dismissed_at: null,
-            dedupe_key: job.dedupe_key,
-            created_at: nowIso,
-          };
-          return { nextRows: [...rows, historyRow], result: true };
-        }
-      );
-    }
-
-    mutateHarnessCollection<NotificationJobRow>(
-      "notification_jobs",
-      job.user_id,
-      (rows) => ({
-        nextRows: rows.map((r) =>
-          r.id === job.id
-            ? {
-                ...r,
-                status: "sent",
-                attempts: r.attempts + 1,
-                updated_at: nowIso,
-              }
-            : r
-        ),
-        result: true,
-      })
-    );
-    sentCount++;
   }
 
   return {
-    processed: dueJobs.length,
+    processed,
     sentCount,
     deferredCount,
     skippedCount,
+    failedCount,
+    retriedCount,
+    pushSentCount,
+    pushFailedCount,
+    expiredRemovedCount,
   };
 }
 

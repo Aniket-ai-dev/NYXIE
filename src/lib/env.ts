@@ -93,8 +93,16 @@ export function getServerEnv() {
     stripPlaceholder(process.env.FIREBASE_STORAGE_BUCKET, ["your-project-id"]) ||
     getPublicEnv().firebaseStorageBucket;
 
+  // Read VAPID public key dynamically on server so runtime env updates are not
+  // shadowed by Next.js build-time inlining of NEXT_PUBLIC_* member lookups.
+  const runtimeVapidPublicKeyKey = "NEXT_PUBLIC_VAPID_PUBLIC_KEY";
+  const runtimeVapidPublicKey = stripOuterQuotes(
+    process.env[runtimeVapidPublicKeyKey] ?? getPublicEnv().vapidPublicKey
+  );
+
   return {
     ...getPublicEnv(),
+    vapidPublicKey: runtimeVapidPublicKey,
     firebaseProjectId,
     firebaseClientEmail,
     firebasePrivateKey,

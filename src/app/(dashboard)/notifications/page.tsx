@@ -1,11 +1,14 @@
-import { getPublicEnv } from "@/lib/env";
+import { getVapidStatus } from "@/modules/notifications/push";
 import {
   getNotificationPreferences,
+  hashEndpoint,
   listNotificationHistory,
   listPushSubscriptions,
 } from "@/modules/notifications/scheduler";
 import { requireAuthenticatedUser } from "@/services/auth/session";
 import { NotificationsClient } from "./NotificationsClient";
+
+export const dynamic = "force-dynamic";
 
 export default async function NotificationCenterPage() {
   const user = await requireAuthenticatedUser();
@@ -14,6 +17,7 @@ export default async function NotificationCenterPage() {
     getNotificationPreferences(user.id),
     listPushSubscriptions(user.id),
   ]);
+  const vapid = getVapidStatus();
 
   return (
     <div className="space-y-6">
@@ -28,8 +32,14 @@ export default async function NotificationCenterPage() {
       <NotificationsClient
         notifications={notifications}
         preferences={preferences}
-        vapidPublicKey={getPublicEnv().vapidPublicKey}
+        vapidPublicKey={vapid.publicKey}
+        vapidConfigured={vapid.configured}
+        vapidKeyPairValid={vapid.keyPairValid}
+        vapidIssue={vapid.issue}
         pushSubscriptionCount={subscriptions.length}
+        initialSubscriptionHashes={subscriptions.map((s) =>
+          hashEndpoint(s.endpoint)
+        )}
       />
     </div>
   );

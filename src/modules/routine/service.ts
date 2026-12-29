@@ -869,16 +869,52 @@ export async function updateReminder(
     const ref = userCollection(db, userId, "reminders").doc(reminderId);
     const snap = await ref.get();
     if (!snap.exists) throw new AppHttpError("Reminder not found", 404);
+    const prev = snap.data() as ReminderRow;
     const next: ReminderRow = {
-      ...(snap.data() as ReminderRow),
+      ...prev,
       ...patch,
       updated_at: now,
     };
     await ref.set(next);
+
+    const scheduleChanged =
+      patch.remind_at !== undefined && patch.remind_at !== prev.remind_at;
+    const dismissed = patch.status === "dismissed";
+    if (scheduleChanged || dismissed) {
+      const jobsSnap = await db
+        .collection("notification_jobs")
+        .where("user_id", "==", userId)
+        .where("reminder_id", "==", reminderId)
+        .get();
+      const cancelDocs = jobsSnap.docs.filter((doc) => {
+        const st = (doc.data() as { status?: string }).status;
+        return st === "pending" || st === "deferred";
+      });
+      if (cancelDocs.length > 0) {
+        const batch = db.batch();
+        cancelDocs.forEach((doc) =>
+          batch.update(doc.ref, { status: "cancelled", updated_at: now })
+        );
+        await batch.commit();
+      }
+      if (!dismissed && next.status !== "dismissed" && scheduleChanged) {
+        await enqueueNotificationJob({
+          userId,
+          reminderId: next.id,
+          category: next.category,
+          title: next.title,
+          body: next.notes,
+          scheduledForUtc: next.remind_at,
+          dedupeKey: `reminder:${next.id}:${next.remind_at}`,
+          actionUrl: "/reminders",
+        });
+      }
+    }
     return next;
   }
 
   if (!isLocalHarnessAllowed()) throw new AppHttpError("Database unavailable", 503);
+  let previous: ReminderRow | null = null;
   const updated = mutateHarnessCollection<ReminderRow>(
     "reminders",
     userId,
@@ -886,6 +922,7 @@ export async function updateReminder(
       let found: ReminderRow | null = null;
       const nextRows = allRows.map((r) => {
         if (r.id === reminderId && r.user_id === userId) {
+          previous = r;
           found = { ...r, ...patch, updated_at: now };
           return found;
         }
@@ -894,7 +931,42 @@ export async function updateReminder(
       return { nextRows, result: found };
     }
   ) as ReminderRow | null;
-  if (!updated) throw new AppHttpError("Reminder not found", 404);
+  if (!updated || !previous) throw new AppHttpError("Reminder not found", 404);
+
+  const prevRow = previous as ReminderRow;
+  const scheduleChanged =
+    patch.remind_at !== undefined && patch.remind_at !== prevRow.remind_at;
+  const dismissed = patch.status === "dismissed";
+  if (scheduleChanged || dismissed) {
+    mutateHarnessCollection<{
+      id: string;
+      user_id: string;
+      reminder_id?: string | null;
+      status: string;
+      updated_at: string;
+    }>("notification_jobs", userId, (allRows) => ({
+      nextRows: allRows.map((j) =>
+        j.user_id === userId &&
+        j.reminder_id === reminderId &&
+        (j.status === "pending" || j.status === "deferred")
+          ? { ...j, status: "cancelled", updated_at: now }
+          : j
+      ),
+      result: true,
+    }));
+    if (!dismissed && updated.status !== "dismissed" && scheduleChanged) {
+      await enqueueNotificationJob({
+        userId,
+        reminderId: updated.id,
+        category: updated.category,
+        title: updated.title,
+        body: updated.notes,
+        scheduledForUtc: updated.remind_at,
+        dedupeKey: `reminder:${updated.id}:${updated.remind_at}`,
+        actionUrl: "/reminders",
+      });
+    }
+  }
   return updated;
 }
 
