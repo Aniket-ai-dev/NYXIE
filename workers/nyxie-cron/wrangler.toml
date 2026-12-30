@@ -1,13 +1,28 @@
 name = "nyxie-cron"
 main = "worker.js"
-compatibility_date = "2026-01-01"
+compatibility_date = "2026-12-29"
 
 [triggers]
 crons = ["* * * * *"]
 
-# Set secrets before deploying (never commit secrets here):
-#   npx wrangler secret put NYXIE_APP_URL
-#   npx wrangler secret put CRON_SECRET
+[vars]
+NYXIE_APP_URL = "https://nyxie-rho.vercel.app"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = true
+persist = true
+
+# Set CRON_SECRET before relying on scheduled dispatch (never commit secrets here):
+#   npx wrangler secret put CRON_SECRET --config workers/nyxie-cron/wrangler.toml
 #
 # Deploy:
 #   npx wrangler deploy --config workers/nyxie-cron/wrangler.toml
