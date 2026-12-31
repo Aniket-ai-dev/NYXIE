@@ -186,6 +186,16 @@ export function AppShell({
     };
   }, [activeTheme]);
 
+  useEffect(() => {
+    const win = window as unknown as { __nyxieActiveUserId?: string };
+    win.__nyxieActiveUserId = userId && userId !== "guest" ? userId : undefined;
+    return () => {
+      if (win.__nyxieActiveUserId === userId) {
+        win.__nyxieActiveUserId = undefined;
+      }
+    };
+  }, [userId]);
+
   function launchDashboardTour() {
     setDrawerOpen(false);
     window.dispatchEvent(new CustomEvent("nyxe:start-tour"));
@@ -436,7 +446,7 @@ export function AppShell({
 
           <MascotWalkthroughBanner />
 
-          <OfflineSyncBanner />
+          <OfflineSyncBanner userId={userId !== "guest" ? userId : undefined} />
 
           {/* Main Route Canvas: dashboard and calendar compose their own Neo-Brutalist card sections */}
           {pathname === "/dashboard" || pathname === "/calendar" ? (

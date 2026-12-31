@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button, Input, Label, Select, StatusBanner } from "@/components/ui/primitives";
+import { apiMutate } from "@/lib/client/api";
 import { parseMajorToMinor } from "@/lib/money";
 
 export function WalletQuickCreate({ currency }: { currency: string }) {
@@ -19,21 +20,17 @@ export function WalletQuickCreate({ currency }: { currency: string }) {
     setSaving(true);
     try {
       const openingMinor = parseMajorToMinor(opening || "0", currency);
-      const res = await fetch("/api/finance/wallets", {
+      const res = await apiMutate("/api/finance/wallets", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": crypto.randomUUID(),
-        },
-        body: JSON.stringify({
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: {
           name,
           type,
           currency,
           opening_balance_minor: openingMinor,
-        }),
+        },
       });
-      const json = (await res.json()) as { error?: string };
-      if (!res.ok) throw new Error(json.error ?? "Failed to create wallet.");
+      if (!res.ok) throw new Error(res.error ?? "Failed to create wallet.");
       setName("");
       setOpening("0");
       router.refresh();

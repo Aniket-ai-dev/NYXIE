@@ -74,7 +74,7 @@ export function AssistantClient({
   const router = useRouter();
   const [prompt, setPrompt] = useState("");
   const [executionMode, setExecutionMode] = useState<"auto" | "preview">(
-    preferences.auto_apply_mutations === false ? "preview" : "auto"
+    preferences.auto_apply_mutations === true ? "auto" : "preview"
   );
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);

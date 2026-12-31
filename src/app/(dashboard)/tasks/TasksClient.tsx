@@ -13,15 +13,22 @@ import {
   Select,
   StatusBanner,
 } from "@/components/ui/primitives";
+import { apiMutate } from "@/lib/client/api";
 import {
   formatUtcInUserTz,
   getLocalDateKey,
+  getLocalTimeKey,
   localDateTimeToUtcIso,
 } from "@/lib/date";
 import { mutateWithOfflineFallback } from "@/lib/offline/sync-engine";
 import { cn } from "@/lib/utils";
 import { RRULE_PRESETS } from "@/modules/routine/rrule";
-import type { TaskColorTag, TaskPriority, TaskRow } from "@/modules/routine/types";
+import type {
+  TaskChecklistItem,
+  TaskColorTag,
+  TaskPriority,
+  TaskRow,
+} from "@/modules/routine/types";
 
 const TASK_COLOR_OPTIONS: Array<{ value: TaskColorTag; hex: string; label: string }> = [
   { value: "lavender", hex: "#B392F0", label: "Lavender" },
@@ -61,6 +68,15 @@ export function TasksClient({
   const [colorTag, setColorTag] = useState<TaskColorTag>("lavender");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editPriority, setEditPriority] = useState<TaskPriority>("medium");
+  const [editDueDate, setEditDueDate] = useState("");
+  const [editDueTime, setEditDueTime] = useState("18:00");
+  const [editNotes, setEditNotes] = useState("");
+  const [editChecklist, setEditChecklist] = useState<TaskChecklistItem[]>([]);
+  const [newCheckLabel, setNewCheckLabel] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
 
   const filteredTasks = tasks.filter((t) => {
     if (tab === "completed") return t.status === "completed";
@@ -117,32 +133,87 @@ export function TasksClient({
     }
   }
 
+  function beginEditTask(task: TaskRow) {
+    setError(null);
+    setEditingTaskId(task.id);
+    setEditTitle(task.title);
+    setEditPriority(task.priority);
+    setEditNotes(task.notes ?? "");
+    setEditDueDate(task.due_at ? getLocalDateKey(task.due_at, timezone) : "");
+    setEditDueTime(task.due_at ? getLocalTimeKey(task.due_at, timezone) : "18:00");
+    setEditChecklist(task.checklist ? task.checklist.map((c) => ({ ...c })) : []);
+    setNewCheckLabel("");
+  }
+
+  async function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingTaskId || !editTitle.trim() || editSaving) return;
+    setEditSaving(true);
+    setError(null);
+    try {
+      const dueAtUtc = editDueDate
+        ? localDateTimeToUtcIso(editDueDate, editDueTime || "18:00", timezone)
+        : null;
+      const res = await apiMutate(`/api/tasks/${editingTaskId}`, {
+        method: "PATCH",
+        body: {
+          title: editTitle.trim(),
+          priority: editPriority,
+          notes: editNotes,
+          due_at: dueAtUtc,
+          checklist: editChecklist.filter((c) => c.label.trim().length > 0),
+        },
+      });
+      if (!res.ok) {
+        setError(res.error ?? "Could not update task.");
+        return;
+      }
+      setEditingTaskId(null);
+      router.refresh();
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
   async function toggleComplete(task: TaskRow) {
+    setError(null);
     const nextStatus = task.status === "completed" ? "todo" : "completed";
-    await fetch(`/api/tasks/${task.id}`, {
+    const res = await apiMutate(`/api/tasks/${task.id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: nextStatus }),
+      body: { status: nextStatus },
     });
+    if (!res.ok) {
+      setError(res.error ?? "Could not update task status.");
+      return;
+    }
     router.refresh();
   }
 
   async function snoozeOneHour(task: TaskRow) {
+    setError(null);
     const target = computeTaskSnoozeIso(task.due_at);
-    await fetch(`/api/tasks/${task.id}`, {
+    const res = await apiMutate(`/api/tasks/${task.id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+      body: {
         status: "snoozed",
         snoozed_until: target,
         due_at: target,
-      }),
+      },
     });
+    if (!res.ok) {
+      setError(res.error ?? "Could not snooze task.");
+      return;
+    }
     router.refresh();
   }
 
   async function handleDelete(id: string) {
-    await fetch(`/api/tasks/${id}`, { method: "DELETE" });
+    setError(null);
+    const res = await apiMutate(`/api/tasks/${id}`, { method: "DELETE" });
+    if (!res.ok) {
+      setError(res.error ?? "Could not delete task.");
+      return;
+    }
     router.refresh();
   }
 
@@ -232,9 +303,9 @@ export function TasksClient({
                   aria-label={`Card color ${c.label}`}
                   onClick={() => setColorTag(c.value)}
                   className={cn(
-                    "inline-flex h-8 w-8 items-center justify-center rounded-full border-2 cursor-pointer transition-transform",
+                    "inline-flex h-11 w-11 items-center justify-center rounded-full border-2 cursor-pointer transition-transform",
                     colorTag === c.value
-                      ? "border-[#111111] bg-white scale-110 shadow-[2px_2px_0_#111111]"
+                      ? "border-[#111111] bg-white scale-105 shadow-[2px_2px_0_#111111]"
                       : "border-transparent hover:border-[#111111]/40"
                   )}
                 >
@@ -269,84 +340,260 @@ export function TasksClient({
       {filteredTasks.length ? (
         <EditorialCard>
           <ul className="divide-y divide-[var(--border-subtle)]">
-            {filteredTasks.map((task) => (
-              <li
-                key={task.id}
-                className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="flex items-start gap-3">
-                  <input
-                    type="checkbox"
-                    aria-label={`Complete ${task.title}`}
-                    checked={task.status === "completed"}
-                    onChange={() => toggleComplete(task)}
-                    className="mt-1 h-4 w-4 accent-[#111111]"
-                  />
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {task.color_tag ? (
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            "h-2.5 w-2.5 rounded-full shrink-0",
-                            PASTEL_TONE_STYLES[task.color_tag].dot
-                          )}
+            {filteredTasks.map((task) => {
+              const isEditing = editingTaskId === task.id;
+              return (
+                <li key={task.id} className="py-3.5 space-y-3">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-start gap-1.5">
+                      <label className="inline-flex h-11 w-11 -ml-2 -my-1.5 shrink-0 items-center justify-center rounded-xl cursor-pointer hover:bg-[var(--bg-cream)]">
+                        <input
+                          type="checkbox"
+                          aria-label={`Complete ${task.title}`}
+                          checked={task.status === "completed"}
+                          onChange={() => toggleComplete(task)}
+                          className="h-5 w-5 accent-[#111111] cursor-pointer"
                         />
-                      ) : null}
-                      <span
-                        className={
-                          task.status === "completed"
-                            ? "font-medium line-through text-[var(--text-muted)]"
-                            : "font-medium"
-                        }
-                      >
-                        {task.title}
-                      </span>
-                      <Badge
-                        tone={
-                          task.priority === "urgent" || task.priority === "high"
-                            ? "danger"
-                            : "neutral"
-                        }
-                      >
-                        {task.priority}
-                      </Badge>
-                      {task.rrule_text ? (
-                        <Badge tone="brand">Recurring</Badge>
-                      ) : null}
+                      </label>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {task.color_tag ? (
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "h-2.5 w-2.5 rounded-full shrink-0",
+                                PASTEL_TONE_STYLES[task.color_tag].dot
+                              )}
+                            />
+                          ) : null}
+                          <span
+                            className={
+                              task.status === "completed"
+                                ? "font-medium line-through text-[var(--text-muted)]"
+                                : "font-medium"
+                            }
+                          >
+                            {task.title}
+                          </span>
+                          <Badge
+                            tone={
+                              task.priority === "urgent" ||
+                              task.priority === "high"
+                                ? "danger"
+                                : "neutral"
+                            }
+                          >
+                            {task.priority}
+                          </Badge>
+                          {task.rrule_text ? (
+                            <Badge tone="brand">Recurring</Badge>
+                          ) : null}
+                        </div>
+                        <p className="mt-1 text-xs text-[var(--text-muted)]">
+                          {task.due_at
+                            ? formatUtcInUserTz(task.due_at, timezone)
+                            : "No due date"}
+                          {task.estimated_minutes
+                            ? ` · ${task.estimated_minutes}m`
+                            : ""}
+                          {task.checklist?.length
+                            ? ` · ${task.checklist.filter((c) => c.done).length}/${task.checklist.length} steps`
+                            : ""}
+                        </p>
+                      </div>
                     </div>
-                    <p className="mt-1 text-xs text-[var(--text-muted)]">
-                      {task.due_at
-                        ? formatUtcInUserTz(task.due_at, timezone)
-                        : "No due date"}
-                      {task.estimated_minutes
-                        ? ` · ${task.estimated_minutes}m`
-                        : ""}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          isEditing ? setEditingTaskId(null) : beginEditTask(task)
+                        }
+                      >
+                        {isEditing ? "Cancel" : "Edit"}
+                      </Button>
+                      {task.status !== "completed" ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => snoozeOneHour(task)}
+                        >
+                          Snooze +1h
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleDelete(task.id)}
+                      >
+                        Delete
+                      </Button>
+                    </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  {task.status !== "completed" ? (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => snoozeOneHour(task)}
+
+                  {isEditing ? (
+                    <form
+                      onSubmit={handleSaveEdit}
+                      className="rounded-2xl border-2 border-[var(--border-ink)] bg-[var(--bg-cream)] p-3.5 space-y-3"
                     >
-                      Snooze +1h
-                    </Button>
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div className="sm:col-span-2">
+                          <Label htmlFor={`edit-task-title-${task.id}`}>
+                            Title
+                          </Label>
+                          <Input
+                            id={`edit-task-title-${task.id}`}
+                            value={editTitle}
+                            onChange={(e) => setEditTitle(e.target.value)}
+                            required
+                          />
+                        </div>
+                        <div>
+                          <Label htmlFor={`edit-task-prio-${task.id}`}>
+                            Priority
+                          </Label>
+                          <Select
+                            id={`edit-task-prio-${task.id}`}
+                            value={editPriority}
+                            onChange={(e) =>
+                              setEditPriority(e.target.value as TaskPriority)
+                            }
+                          >
+                            <option value="low">Low</option>
+                            <option value="medium">Medium</option>
+                            <option value="high">High</option>
+                            <option value="urgent">Urgent</option>
+                          </Select>
+                        </div>
+                        <div>
+                          <Label htmlFor={`edit-task-date-${task.id}`}>
+                            Due Date
+                          </Label>
+                          <Input
+                            id={`edit-task-date-${task.id}`}
+                            type="date"
+                            value={editDueDate}
+                            onChange={(e) => setEditDueDate(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <Label htmlFor={`edit-task-time-${task.id}`}>
+                            Due Time
+                          </Label>
+                          <Input
+                            id={`edit-task-time-${task.id}`}
+                            type="time"
+                            value={editDueTime}
+                            onChange={(e) => setEditDueTime(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <Label htmlFor={`edit-task-notes-${task.id}`}>
+                            Notes
+                          </Label>
+                          <Input
+                            id={`edit-task-notes-${task.id}`}
+                            value={editNotes}
+                            onChange={(e) => setEditNotes(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <span className="block text-xs font-bold uppercase text-[var(--text-muted)]">
+                          Checklist
+                        </span>
+                        {editChecklist.map((step, sIdx) => (
+                          <div
+                            key={step.id}
+                            className="flex items-center gap-2"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={step.done}
+                              onChange={() =>
+                                setEditChecklist((prev) =>
+                                  prev.map((c, idx) =>
+                                    idx === sIdx ? { ...c, done: !c.done } : c
+                                  )
+                                )
+                              }
+                              className="h-4 w-4 accent-[#111111]"
+                            />
+                            <Input
+                              aria-label={`Checklist step ${sIdx + 1}`}
+                              value={step.label}
+                              onChange={(e) =>
+                                setEditChecklist((prev) =>
+                                  prev.map((c, idx) =>
+                                    idx === sIdx
+                                      ? { ...c, label: e.target.value }
+                                      : c
+                                  )
+                                )
+                              }
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() =>
+                                setEditChecklist((prev) =>
+                                  prev.filter((_, idx) => idx !== sIdx)
+                                )
+                              }
+                            >
+                              Remove
+                            </Button>
+                          </div>
+                        ))}
+                        <div className="flex gap-2">
+                          <Input
+                            aria-label="New checklist step"
+                            placeholder="Add checklist item..."
+                            value={newCheckLabel}
+                            onChange={(e) => setNewCheckLabel(e.target.value)}
+                          />
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              const lbl = newCheckLabel.trim();
+                              if (!lbl) return;
+                              setEditChecklist((prev) => [
+                                ...prev,
+                                { id: crypto.randomUUID(), label: lbl, done: false },
+                              ]);
+                              setNewCheckLabel("");
+                            }}
+                          >
+                            Add Step
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="flex justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setEditingTaskId(null)}
+                        >
+                          Cancel
+                        </Button>
+                        <Button type="submit" size="sm" disabled={editSaving}>
+                          {editSaving ? "Saving..." : "Save Changes"}
+                        </Button>
+                      </div>
+                    </form>
                   ) : null}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleDelete(task.id)}
-                  >
-                    Delete
-                  </Button>
-                </div>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         </EditorialCard>
       ) : (

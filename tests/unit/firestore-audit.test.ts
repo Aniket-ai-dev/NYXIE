@@ -19,37 +19,55 @@ function collectFiles(dir: string): string[] {
   return results;
 }
 
-describe("Cloud Firestore security rules, indexes, and zero-Supabase migration audit", () => {
-  it("enforces strict user ownership, append-only audit logs, and default deny in firestore.rules", () => {
+describe("Cloud Firestore security rules, storage rules, indexes, and zero-Supabase migration audit", () => {
+  it("enforces strict default-deny, zero wildcard write overlaps, and server-only collection protection in firestore.rules", () => {
     const rules = fs.readFileSync(path.join(ROOT, "firestore.rules"), "utf8");
     expect(rules).toContain("rules_version = '2';");
     expect(rules).toContain("service cloud.firestore");
     expect(rules).toContain("function isSignedIn()");
-    expect(rules).toContain("return request.auth != null;");
     expect(rules).toContain("function isOwner(userId)");
-    expect(rules).toContain("return isSignedIn() && request.auth.uid == userId;");
-    expect(rules).toContain("match /users/{userId}/audit_logs/{logId}");
-    expect(rules).toContain("allow read, create: if isOwner(userId);");
-    expect(rules).toContain("allow update, delete: if false;");
-    expect(rules).toContain("match /users/{userId}/{document=**}");
-    expect(rules).toContain("allow read, write: if isOwner(userId);");
-    expect(rules).toContain("match /notification_jobs/{jobId}");
-    expect(rules).toContain("resource.data.user_id == request.auth.uid");
-    expect(rules).toContain("request.resource.data.user_id == request.auth.uid");
-    expect(rules).toContain("match /{document=**}");
-    expect(rules).toContain("allow read, write: if false;");
+
+    // MUST NOT have overlapping recursive allow read, write under /users/{userId}/{document=**}
+    expect(rules).not.toMatch(
+      /match\s+\/users\/\{userId\}\/\{document=\*\*\}[\s\S]*?allow\s+(?:read,\s*)?write:/
+    );
+
+    // Server-only collections deny client reads and writes
+    expect(rules).toMatch(
+      /match\s+\/users\/\{userId\}\/_idempotency\/\{docId\}[\s\S]*?allow\s+read,\s*write:\s*if\s+false;/
+    );
+    expect(rules).toMatch(
+      /match\s+\/users\/\{userId\}\/ai_connections\/\{docId\}[\s\S]*?allow\s+read,\s*write:\s*if\s+false;/
+    );
+    expect(rules).toMatch(
+      /match\s+\/users\/\{userId\}\/push_subscriptions\/\{docId\}[\s\S]*?allow\s+read,\s*write:\s*if\s+false;/
+    );
+    expect(rules).toMatch(
+      /match\s+\/_rate_limits\/\{bucketId\}[\s\S]*?allow\s+read,\s*write:\s*if\s+false;/
+    );
+
+    // audit_logs: owner read only, zero client create/update/delete
+    expect(rules).toMatch(
+      /match\s+\/users\/\{userId\}\/audit_logs\/\{logId\}[\s\S]*?allow\s+read:\s*if\s+isOwner\(userId\);[\s\S]*?allow\s+create,\s*update,\s*delete:\s*if\s+false;/
+    );
+
+    // Global default deny
+    expect(rules).toMatch(
+      /match\s+\/\{document=\*\*\}[\s\S]*?allow\s+read,\s*write:\s*if\s+false;/
+    );
   });
 
-  it("enforces user path isolation, MIME checks, 5 MB limit, and default deny in storage.rules", () => {
+  it("enforces owner reads, extension allowlist, server-only writes, and default deny in storage.rules", () => {
     const rules = fs.readFileSync(path.join(ROOT, "storage.rules"), "utf8");
     expect(rules).toContain("rules_version = '2';");
     expect(rules).toContain("service firebase.storage");
-    expect(rules).toContain("match /receipts/{userId}/{allPaths=**}");
-    expect(rules).toContain("request.auth != null && request.auth.uid == userId");
-    expect(rules).toContain("5 * 1024 * 1024");
-    expect(rules).toContain("image/(jpeg|png|webp)|application/pdf");
-    expect(rules).toContain("match /{allPaths=**}");
-    expect(rules).toContain("allow read, write: if false;");
+    expect(rules).toContain("request.auth != null");
+    expect(rules).toContain("request.auth.uid == userId");
+    expect(rules).toContain("(jpg|jpeg|png|webp|pdf)");
+    expect(rules).toContain("allow write: if false;");
+    expect(rules).toMatch(
+      /match\s+\/\{allPaths=\*\*\}[\s\S]*?allow\s+read,\s*write:\s*if\s+false;/
+    );
   });
 
   it("declares valid composite indexes in firestore.indexes.json", () => {

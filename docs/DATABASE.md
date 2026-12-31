@@ -4,9 +4,11 @@
 
 1. **Hierarchical Tenant Ownership:** User-owned documents live cleanly under `/users/{uid}/...` in Cloud Firestore (`userDoc`, `userMetaDoc`, `userCollection` in `src/lib/firebase/firestore.ts`), giving O(1) structural tenant isolation without cross-tenant joins.
 2. **Security Rules (`firestore.rules` & `storage.rules`):**
-   - `/users/{userId}/{document=**}` requires `request.auth != null && request.auth.uid == userId`.
-   - `/users/{userId}/audit_logs/{logId}` is append-only (`allow read, create: if isOwner(userId); allow update, delete: if false;`).
-   - Top-level `/notification_jobs/{jobId}` allows minute-level scheduler queries while restricting direct client access to `resource.data.user_id == request.auth.uid`.
+   - No recursive wildcard `match /users/{userId}/{document=**}` is granted (prevents OR-rule overrides).
+   - All client writes are denied across Firestore and Firebase Storage (`allow write: if false;`); mutations run strictly server-side via Firebase Admin SDK.
+   - Owner read-only allowlist covers explicit domain subcollections, the 6 `meta/*` keys, `ai_usage_logs`, and `audit_logs` (append-only; `create, update, delete: if false`).
+   - Server-only collections (`_idempotency`, `ai_connections`, `push_subscriptions`, `_rate_limits`) deny both reads and writes.
+   - Top-level `/notification_jobs/{jobId}` allows minute-level scheduler queries while restricting direct client reads to `resource.data.user_id == request.auth.uid` (writes denied).
    - Catch-all `match /{document=**}` defaults to `allow read, write: if false;`.
 3. **Timestamps:** Stored strictly as UTC ISO-8601 strings (`occurred_at`, `scheduled_for`, `due_at`, `created_at`, `updated_at`) and projected into the user's IANA timezone (`user_preferences.timezone`) only on the presentation/scheduler boundary.
 4. **Monetary Values:** Stored strictly as safe integer minor units (`*_minor`, e.g., paise for INR: `500000` = `₹5,000.00`) accompanied by ISO `currency` codes.
@@ -63,7 +65,10 @@
   └── goal_milestones/{milestoneId}      # goal_id, target_value, is_completed, sort_order
 
 /notification_jobs/{jobId}               # Top-level scheduler queue (status, scheduled_for, user_id, dedupe_key)
+/_rate_limits/{bucketId}                # Server-only SHA-256 atomic rate-limit counters (requires TTL policy on `expiresAt`)
 ```
+
+> **Production TTL Requirement (`_rate_limits`):** When running without Upstash Redis (using the Firestore rate-limiter fallback), enable a Firestore **Time-to-Live (TTL) policy** in GCP Console on collection group `_rate_limits` targeting field `expiresAt` (`Timestamp`) so expired counter documents are purged automatically and storage costs remain bounded.
 
 ---
 

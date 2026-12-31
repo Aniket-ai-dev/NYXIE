@@ -25,6 +25,7 @@ export interface HarnessState {
   user_preferences: UserPreferencesRow[];
   user_settings: UserSettingsRow[];
   audit_logs: AuditLogRow[];
+  revoked_session_jtis?: string[];
   // Domain collections expanded across Stages 2-7
   collections: Record<string, Array<Record<string, unknown>>>;
 }
@@ -35,6 +36,7 @@ const DEFAULT_STATE = (): HarnessState => ({
   user_preferences: [],
   user_settings: [],
   audit_logs: [],
+  revoked_session_jtis: [],
   collections: {},
 });
 
@@ -116,17 +118,27 @@ export function verifyPassword(
 }
 
 function getSessionSecret(): string {
-  return (
+  const configured =
+    process.env.HARNESS_SESSION_SECRET?.trim() ||
     process.env.ENCRYPTION_KEY?.trim() ||
-    "dev-only-harness-signing-secret-do-not-use-in-prod"
+    "";
+  if (configured.length >= 32) {
+    return configured;
+  }
+  if (process.env.VITEST === "true") {
+    return "vitest-only-ephemeral-signing-secret-do-not-use-outside-tests";
+  }
+  throw new Error(
+    "Local harness requires HARNESS_SESSION_SECRET or ENCRYPTION_KEY (>= 32 chars)."
   );
 }
 
 export function signHarnessSessionToken(userId: string): string {
   const exp = Date.now() + 7 * 24 * 60 * 60 * 1000;
-  const payload = Buffer.from(JSON.stringify({ sub: userId, exp })).toString(
-    "base64url"
-  );
+  const jti = crypto.randomUUID();
+  const payload = Buffer.from(
+    JSON.stringify({ sub: userId, exp, jti })
+  ).toString("base64url");
   const sig = crypto
     .createHmac("sha256", getSessionSecret())
     .update(payload)
@@ -134,12 +146,20 @@ export function signHarnessSessionToken(userId: string): string {
   return `${payload}.${sig}`;
 }
 
-export function verifyHarnessSessionToken(token: string): string | null {
+export function decodeHarnessSessionPayload(
+  token: string
+): { sub: string; exp: number; jti?: string } | null {
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
+  let secret: string;
+  try {
+    secret = getSessionSecret();
+  } catch {
+    return null;
+  }
   const expectedSig = crypto
-    .createHmac("sha256", getSessionSecret())
+    .createHmac("sha256", secret)
     .update(payload)
     .digest("base64url");
 
@@ -151,12 +171,48 @@ export function verifyHarnessSessionToken(token: string): string | null {
   try {
     const parsed = JSON.parse(
       Buffer.from(payload, "base64url").toString("utf8")
-    ) as { sub: string; exp: number };
+    ) as { sub: string; exp: number; jti?: string };
     if (Date.now() > parsed.exp) return null;
-    return parsed.sub;
+    if (parsed.jti) {
+      const state = loadHarnessState();
+      if (state.revoked_session_jtis?.includes(parsed.jti)) {
+        return null;
+      }
+    }
+    return parsed;
   } catch {
     return null;
   }
+}
+
+export function verifyHarnessSessionToken(token: string): string | null {
+  return decodeHarnessSessionPayload(token)?.sub ?? null;
+}
+
+export function revokeHarnessSessionToken(token: string): void {
+  const decoded = decodeHarnessSessionPayload(token);
+  if (!decoded?.jti) return;
+  const state = loadHarnessState();
+  const next = new Set(state.revoked_session_jtis ?? []);
+  next.add(decoded.jti);
+  // Bound revocation list size cleanly
+  const arr = Array.from(next);
+  state.revoked_session_jtis = arr.length > 5000 ? arr.slice(-5000) : arr;
+  saveHarnessState(state);
+}
+
+/**
+ * Performs an atomic multi-collection mutation inside the local harness,
+ * ensuring consistency across wallets, transactions, shopping lists, items,
+ * and price history (FIX-006 / FIX-008).
+ */
+export function mutateHarnessState<R>(
+  mutator: (state: HarnessState) => R
+): R {
+  const state = loadHarnessState();
+  const result = mutator(state);
+  saveHarnessState(state);
+  return result;
 }
 
 export function ensureHarnessUserIdentity(

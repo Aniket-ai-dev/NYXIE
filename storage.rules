@@ -2,12 +2,14 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
-    match /receipts/{userId}/{allPaths=**} {
-      allow read: if request.auth != null && request.auth.uid == userId;
-      allow write: if request.auth != null
+    // Receipts are uploaded strictly server-side via POST /api/finance/receipts
+    // (which validates magic bytes, file size, detected extension, and ownership).
+    // Direct client writes are denied for least privilege.
+    match /receipts/{userId}/{fileName} {
+      allow read: if request.auth != null
         && request.auth.uid == userId
-        && request.resource.size <= 5 * 1024 * 1024
-        && request.resource.contentType.matches('image/(jpeg|png|webp)|application/pdf');
+        && fileName.matches('^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\\.(jpg|jpeg|png|webp|pdf)$');
+      allow write: if false;
     }
 
     match /{allPaths=**} {

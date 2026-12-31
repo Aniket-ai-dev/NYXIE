@@ -13,7 +13,7 @@
 | Stage 6 | Optional AI Assistant (BYOK AES-256-GCM, 13 Tools, Confirmation Gates, 2 screens) | `Completed` | Passed `tsc --noEmit`, `eslint`, `vitest`, `next build` |
 | Stage 7 | Nutrition, Habits, Personal Goals & Reports (5 screens + Dashboard completion) | `Completed` | Passed `tsc --noEmit`, `eslint`, `vitest`, `next build` |
 | Stage 8 | PWA Manifest/SW, Dexie.js Offline Sync, Full E2E, Security/A11y Audit, README | `Completed` | Passed full verification pipeline |
-| Stage 9 | **Firebase Auth & Cloud Firestore Migration** (replaced `@supabase/*` with `firebase@13.5.1` + `firebase-admin@14.7.0`, added `firestore.rules`, `storage.rules`, `firestore.indexes.json`, migrated auth & all 8 domain modules, replaced SQL RLS test with Firestore audit test) | `Completed` | `npx tsc --noEmit` (0 errors), `npm run lint` (0 errors), `npm run test:unit` (16 files / 43 tests passed), `npm run build` (compiled & generated 31 static pages + dynamic/API routes), `npm run test:e2e` (2/2 desktop + mobile E2E passed) |
+| Stage 9 | **Firebase Auth & Cloud Firestore Migration** (replaced `@supabase/*` with `firebase@13.5.1` + `firebase-admin` — pinned version tracked in `package.json`, added `firestore.rules`, `storage.rules`, `firestore.indexes.json`, migrated auth & all 8 domain modules, replaced SQL RLS test with Firestore audit test) | `Completed` | `npx tsc --noEmit` (0 errors), `npm run lint` (0 errors), `npm run test:unit` (16 files / 43 tests passed), `npm run build` (compiled & generated 31 static pages + dynamic/API routes), `npm run test:e2e` (2/2 desktop + mobile E2E passed) |
 
 ---
 
@@ -21,8 +21,8 @@
 
 1. **Firebase Spark Free Tier & Scheduler Default:** Configured for Vercel Hobby (Next.js App Router + `/api/*`) paired with Firebase Spark (Firebase Auth + Cloud Firestore `/users/{uid}/...` subcollections + top-level `/notification_jobs`) and Cloudflare Workers Cron Triggers calling `POST /api/cron/notifications` with `CRON_SECRET` (avoiding Blaze-required Cloud Functions).
 2. **Optional Firebase Storage:** Receipt uploads support optional `FIREBASE_STORAGE_BUCKET` (`storage.rules`) when Blaze Storage is enabled and omit cloud storage cleanly with local/metadata fallback when unset on Spark.
-3. **Default Brand:** Configured in `src/lib/config.ts` as `"Antigravity Life OS"` (short name `"LifeOS"`), overridable via `NEXT_PUBLIC_APP_NAME`.
-4. **Local Database Testing:** Live Firebase project credentials have not yet been supplied in `.env.local` (`FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`, `NEXT_PUBLIC_FIREBASE_*`). Automated unit/integration/E2E suites verify end-to-end logic against real Next.js server/client bundles using the local development harness (`src/services/database/harness.ts`), while `tests/unit/firestore-audit.test.ts` audits `firestore.rules`, `storage.rules`, `firestore.indexes.json`, zero Supabase dependencies, and transactional invariants.
+3. **Default Brand:** Configured in `src/lib/config.ts` as `"NYXIE"` (short name `"NYXIE"`), overridable via `NEXT_PUBLIC_APP_NAME`.
+4. **Local Database Testing:** Automated local audit/remediation suites strictly use the isolated local harness (`E2E_LOCAL_HARNESS=1` + synthetic `ENCRYPTION_KEY`) and never touch production Firebase projects. Check `package.json` for live dependency versions.
 5. **TypeScript Pin:** Pinned to `typescript@6.0.3` to satisfy `eslint-config-next@16.5.3` peer dependency (`<6.1.0`).
 
 ---

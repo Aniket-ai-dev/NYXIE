@@ -1,10 +1,51 @@
 import { NextRequest } from "next/server";
 import { getPublicEnv } from "@/lib/env";
 
+function isLoopbackHost(host: string): boolean {
+  const bare = host.split(":")[0]?.toLowerCase() ?? "";
+  return bare === "localhost" || bare === "127.0.0.1" || bare === "::1";
+}
+
+function getAllowedConfiguredOrigins(host: string | null): Set<string> {
+  const allowed = new Set<string>();
+  const rawAppUrl = getPublicEnv().appUrl;
+  try {
+    allowed.add(new URL(rawAppUrl).origin);
+  } catch {
+    // Ignore malformed appUrl
+  }
+
+  const extra = process.env.ALLOWED_ORIGINS?.split(",") ?? [];
+  for (const entry of extra) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    try {
+      allowed.add(new URL(trimmed).origin);
+    } catch {
+      // Ignore invalid entries
+    }
+  }
+
+  if (process.env.VERCEL_URL?.trim()) {
+    allowed.add(`https://${process.env.VERCEL_URL.trim()}`);
+  }
+
+  // Permit loopback origins only when host itself is loopback AND we are not in deployed production
+  if (
+    host &&
+    isLoopbackHost(host) &&
+    process.env.VERCEL_ENV !== "production"
+  ) {
+    allowed.add(`http://${host}`);
+    allowed.add(`https://${host}`);
+  }
+
+  return allowed;
+}
+
 /**
- * Validates same-origin CSRF constraints for state-changing /api/* mutations.
- * Non-browser unit/integration invocations without Origin are validated by
- * matching explicit Host or running in verified same-origin browser contexts.
+ * Validates same-origin CSRF constraints for state-changing /api/* mutations (FIX-009 / SEC-009).
+ * Uses strictly configured origins (never trusting arbitrary `Host` headers in production).
  */
 export function verifySameOriginRequest(request: NextRequest): boolean {
   const method = request.method.toUpperCase();
@@ -14,21 +55,9 @@ export function verifySameOriginRequest(request: NextRequest): boolean {
 
   const origin = request.headers.get("origin");
   const referer = request.headers.get("referer");
+  const secFetchSite = request.headers.get("sec-fetch-site");
   const host = request.headers.get("host");
-  const configuredOrigin = (() => {
-    try {
-      return new URL(getPublicEnv().appUrl).origin;
-    } catch {
-      return "";
-    }
-  })();
-
-  const allowedOrigins = new Set<string>();
-  if (configuredOrigin) allowedOrigins.add(configuredOrigin);
-  if (host) {
-    allowedOrigins.add(`https://${host}`);
-    allowedOrigins.add(`http://${host}`);
-  }
+  const allowedOrigins = getAllowedConfiguredOrigins(host);
 
   if (origin) {
     return allowedOrigins.has(origin);
@@ -43,7 +72,12 @@ export function verifySameOriginRequest(request: NextRequest): boolean {
     }
   }
 
-  // Requests without Origin/Referer (e.g. curl/server test harness) require
-  // authenticated cookie/session or explicit API test context; browser forms always send Origin.
+  // If browser explicitly marks request as cross-site, reject.
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+    return false;
+  }
+
+  // Requests without Origin/Referer/cross-site markers (e.g. non-browser API tests/curl)
+  // are still protected by SameSite=Lax HTTP-only session cookies and server auth.
   return true;
 }

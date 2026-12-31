@@ -47,6 +47,57 @@ export function ConfirmPurchaseClient({
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [itemActualDrafts, setItemActualDrafts] = useState<
+    Record<string, { purchased: boolean; qty: string; unitPriceMajor: string }>
+  >(() =>
+    Object.fromEntries(
+      items.map((item) => [
+        item.id,
+        {
+          purchased: item.status !== "skipped",
+          qty: String(item.quantity),
+          unitPriceMajor: minorToDecimalInput(
+            item.actual_unit_price_minor ?? item.estimated_unit_price_minor,
+            currency
+          ),
+        },
+      ])
+    )
+  );
+
+  function updateDraft(
+    itemId: string,
+    patch: Partial<{ purchased: boolean; qty: string; unitPriceMajor: string }>
+  ) {
+    setItemActualDrafts((prev) => {
+      const next = {
+        ...prev,
+        [itemId]: { ...prev[itemId]!, ...patch },
+      };
+      // Recompute suggested total minor safely from line items
+      let sumMinorTotal = 0;
+      let allValid = true;
+      for (const item of items) {
+        const d = next[item.id];
+        if (!d || !d.purchased) continue;
+        const q = Number(d.qty);
+        if (!Number.isFinite(q) || q <= 0) {
+          allValid = false;
+          continue;
+        }
+        try {
+          const pMinor = parseMajorToMinor(d.unitPriceMajor || "0", currency);
+          sumMinorTotal += Math.round(q * pMinor);
+        } catch {
+          allValid = false;
+        }
+      }
+      if (allValid) {
+        setActualTotalMajor(minorToDecimalInput(sumMinorTotal, currency));
+      }
+      return next;
+    });
+  }
 
   const estimatedMinor = totals.estimatedTotalMinor;
   let parsedActualMinor = estimatedMinor;
@@ -63,6 +114,20 @@ export function ConfirmPurchaseClient({
     setSaving(true);
     try {
       const actualMinor = parseMajorToMinor(actualTotalMajor, currency);
+      const itemActuals = items.map((item) => {
+        const d = itemActualDrafts[item.id];
+        const qty = Number(d?.qty ?? item.quantity);
+        const unitPriceMinor = parseMajorToMinor(
+          d?.unitPriceMajor || "0",
+          currency
+        );
+        return {
+          item_id: item.id,
+          quantity: Number.isFinite(qty) && qty > 0 ? qty : item.quantity,
+          actual_unit_price_minor: unitPriceMinor,
+          purchased: d ? d.purchased : item.status !== "skipped",
+        };
+      });
       const res = await fetch(`/api/ration/lists/${list.id}/confirm`, {
         method: "POST",
         headers: {
@@ -74,6 +139,7 @@ export function ConfirmPurchaseClient({
           wallet_id: walletId || null,
           budget_id: budgetId || null,
           currency,
+          item_actuals: itemActuals,
         }),
       });
       const json = (await res.json()) as { error?: string };
@@ -159,6 +225,70 @@ export function ConfirmPurchaseClient({
             </Select>
           </div>
         </div>
+
+        {items.length > 0 ? (
+          <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-4">
+            <p className="text-xs font-extrabold uppercase tracking-wider text-[var(--text-muted)]">
+              Per-Item Actual Quantities &amp; Prices
+            </p>
+            <div className="space-y-2">
+              {items.map((item) => {
+                const draft = itemActualDrafts[item.id] ?? {
+                  purchased: true,
+                  qty: String(item.quantity),
+                  unitPriceMajor: minorToDecimalInput(
+                    item.estimated_unit_price_minor,
+                    currency
+                  ),
+                };
+                return (
+                  <div
+                    key={item.id}
+                    className="grid gap-2 sm:grid-cols-[1fr_100px_130px] items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)]/60 p-2.5 text-sm"
+                  >
+                    <label className="flex items-center gap-2.5 cursor-pointer min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={draft.purchased}
+                        onChange={(e) =>
+                          updateDraft(item.id, { purchased: e.target.checked })
+                        }
+                        className="h-5 w-5 accent-[#111111]"
+                      />
+                      <span
+                        className={
+                          draft.purchased
+                            ? "font-semibold truncate"
+                            : "line-through text-[var(--text-muted)] truncate"
+                        }
+                      >
+                        {item.item_name} ({item.unit})
+                      </span>
+                    </label>
+                    <Input
+                      aria-label={`Actual quantity for ${item.item_name}`}
+                      inputMode="decimal"
+                      disabled={!draft.purchased}
+                      value={draft.qty}
+                      onChange={(e) =>
+                        updateDraft(item.id, { qty: e.target.value })
+                      }
+                    />
+                    <Input
+                      aria-label={`Actual unit price for ${item.item_name}`}
+                      inputMode="decimal"
+                      disabled={!draft.purchased}
+                      value={draft.unitPriceMajor}
+                      onChange={(e) =>
+                        updateDraft(item.id, { unitPriceMajor: e.target.value })
+                      }
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
 
         <div className="flex flex-wrap justify-end gap-3">
           <Button type="button" variant="ghost" onClick={() => router.back()}>

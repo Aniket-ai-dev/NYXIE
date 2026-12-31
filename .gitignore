@@ -30,3 +30,11 @@ pnpm-debug.log*
 Thumbs.db
 *.tsbuildinfo
 next-env.d.ts
+
+# Audit & Remediation Reports
+docs/audit/
+
+# Firebase Emulator Logs
+firestore-debug.log
+firebase-debug.log
+ui-debug.log

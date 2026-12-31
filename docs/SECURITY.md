@@ -11,8 +11,9 @@
 
 ## 2. Cloud Firestore & Storage Security Rules
 
-- `firestore.rules` enforces tenant isolation across `/users/{userId}/{document=**}` (`request.auth != null && request.auth.uid == userId`), append-only semantics on `/users/{userId}/audit_logs/{logId}` (`allow update, delete: if false;`), owner-checked reads/writes on `/notification_jobs/{jobId}`, and a catch-all `allow read, write: if false;` default deny.
-- `storage.rules` restricts `/receipts/{userId}/{allPaths=**}` to `request.auth != null && request.auth.uid == userId`, enforcing a `5 MB` maximum object size and `image/jpeg`, `image/png`, `image/webp`, or `application/pdf` content types (with a server-side check + local fallback when `FIREBASE_STORAGE_BUCKET` is unset on Spark).
+- `firestore.rules` enforces strict default-deny semantics with **no overlapping wildcard write rules** (OR semantics). Only explicitly allowlisted owner-read collections are client-readable (`request.auth != null && request.auth.uid == userId`). All client writes are denied — every mutation flows through authenticated, CSRF-checked, rate-limited Next.js API Route Handlers and Server Actions using the Firebase Admin SDK.
+- Server-only collections (`_idempotency`, `ai_connections`, `push_subscriptions`, `_rate_limits`) deny both client reads and writes. `audit_logs` permits owner reads only and strictly forbids client create/update/delete.
+- `storage.rules` restricts `/receipts/{userId}/{filename}` to owner reads matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(jpg|jpeg|png|webp|pdf)$`, and denies direct client writes (`allow write: if false`). Receipts upload exclusively through `POST /api/finance/receipts` with server-side magic-byte inspection, canonical extensions, `5 MB` cap, and authenticated download via `GET /api/finance/receipts/[...path]`.
 
 ---
 
@@ -31,28 +32,31 @@ User-supplied API keys (OpenAI, Google Gemini, Anthropic) are protected using No
 1. **No Arbitrary Queries:** The AI assistant never constructs raw database queries or reads collections directly from model text.
 2. **Server-Bound Identity:** Every tool handler receives `userId` strictly from the verified server session (`getAuthenticatedUser()`)—never from model arguments.
 3. **Strict Zod Argument Validation:** All 13 AI tools validate inputs against strict Zod schemas before execution.
-4. **Confirmation Gate for Mutations:** Read-only tools (`get_budget_summary`, `get_recent_transactions`, `get_shopping_list`, `get_tasks`, `get_habit_summary`, `get_goal_progress`, and pure `suggest_*` helpers) run directly. Mutating tools (`create_transaction`, `create_shopping_list`, `create_task`, `create_reminder`, or budget/schedule changes) persist a server-side `pending_confirmation` payload in `/users/{uid}/ai_messages/{msgId}` and return a preview card. Execution occurs **only** after explicit user confirmation via `POST /api/ai/confirm-action`.
+4. **Preview-First Confirmation Gate for Mutations:** `auto_apply_mutations` defaults to `false` for all users (`Preview First`). Even if a user explicitly opts into auto-apply for low-risk edits, the server enforces `ALWAYS_CONFIRM_AI_TOOLS` so destructive, financial, purchase-confirmation, wallet/budget, and high-impact preference/schedule mutations always persist a server-side `pending_confirmation` payload in `/users/{uid}/ai_messages/{msgId}` and execute **only** after explicit user confirmation via `POST /api/ai/confirm-action`. Read-only tools run directly.
 5. **Auditability:** All AI invocations and confirmed mutations log to `ai_usage_logs` and `audit_logs`.
 
 ---
 
 ## 5. HTTP, CSP, CSRF, Rate Limiting & Error Handling
 
-- **Security Headers (`next.config.ts`):**
-  - `Content-Security-Policy` allowing Firebase Auth/Firestore origins (`identitytoolkit.googleapis.com`, `securetoken.googleapis.com`, `*.googleapis.com`, `*.firebaseio.com`, `firebasestorage.googleapis.com`) and Vercel Live/Toolbar origins (`vercel.live`, `vercel.com`, `assets.vercel.com`, `*.pusher.com`) while blocking `frame-ancestors 'none'`.
+- **Security Headers (`src/proxy.ts` + `next.config.ts`):**
+  - Per-request CSPRNG **nonce-based `Content-Security-Policy`** (`script-src 'self' 'nonce-...' 'strict-dynamic'`, zero `'unsafe-inline'` scripts) allowing Firebase Auth/Firestore origins (`identitytoolkit.googleapis.com`, `securetoken.googleapis.com`, `*.googleapis.com`, `*.firebaseio.com`, `firebasestorage.googleapis.com`). Vercel Live/Toolbar origins (`vercel.live`, `vercel.com`, `assets.vercel.com`, `*.pusher.com`) are gated to non-production dev/preview environments only. `frame-ancestors 'none'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`.
+  - `Strict-Transport-Security` enabled for production HTTPS deployments (`VERCEL_ENV === "production"` or `FORCE_HSTS=1`), without `preload` until all subdomains are verified HTTPS-ready.
   - `X-Frame-Options: DENY`
   - `X-Content-Type-Options: nosniff`
   - `Referrer-Policy: strict-origin-when-cross-origin`
   - `Permissions-Policy: camera=(), microphone=(), geolocation=()`
-- **CSRF Protection:** State-changing `/api/*` requests verify `Origin` / `Referer` against the configured app origin in `src/lib/security/csrf.ts` alongside `SameSite=Lax` HTTP-only session cookies.
-- **Cron Protection:** `/api/cron/notifications` requires header `x-cron-secret` matching server `CRON_SECRET`.
-- **Rate Limiting:** Sliding-window per-IP/per-user rate limiter on `/api/ai/*`, `/api/finance/receipts`, and auth mutation flows.
-- **Safe Error Handling:** Server errors return sanitized messages + correlation IDs; internal database errors or private credentials are never serialized to clients.
+- **CSRF Protection:** State-changing `/api/*` requests verify `Origin` / `Referer` against the configured app origin / request host in `src/lib/security/csrf.ts` alongside `SameSite=Lax` HTTP-only session cookies.
+- **Cron Protection:** `/api/cron/notifications` requires header `x-cron-secret` matching server `CRON_SECRET` in every environment (no non-production bypass) using constant-time comparison.
+- **Distributed Rate Limiting (`src/lib/security/rate-limit.ts`):** 3-tier pluggable `RateLimitStore`: (1) Upstash Redis REST atomic Lua script, (2) Firestore atomic transaction counter `_rate_limits/{sha256}`, (3) bounded in-memory TTL store strictly in isolated local harness / Vitest / non-prod dev. Production fails closed with HTTP `503` if no shared backend is available or if the backend errors.
+- **Safe Error Handling & Security Logging:** Server errors return sanitized messages + correlation IDs; internal database errors or private credentials are never serialized. Failed auth, invalid sessions, CSRF blocks, rate-limit hits, and unauthorized cron attempts emit privacy-safe structured logs using SHA-256 truncated identifier hashes and sanitized fields (never passwords, tokens, cookies, or keys).
+- **Web Push SSRF Defense:** Push subscription endpoints are restricted to an allowlist of known Web Push providers, validated against private/loopback/link-local/metadata IP ranges (IPv4 & IPv6 incl. `::ffff:`), checked at connection time via custom `https.Agent` DNS lookup callback, and sent without redirect following.
 
 ---
 
 ## 6. Data Portability, Account Deletion & PWA Notification Caveats
 
-- **Data Export (`GET /api/export`):** Exports the authenticated user's structured JSON snapshot across all user subcollections and metadata docs while explicitly redacting encrypted BYOK ciphertext/IV/tag fields.
+- **Data Export (`GET /api/export`):** Exports the authenticated user's structured JSON snapshot across all user subcollections and metadata docs with `Cache-Control: private, no-store, max-age=0` and `Pragma: no-cache`, rate limited, raising audit history export to up to 5,000 entries (`auditLogsCount` + `auditLogsHasMore`), while explicitly redacting encrypted BYOK ciphertext/IV/tag fields.
+- **Service Worker & Logout Privacy:** `public/sw.js` caches only explicitly allowlisted public static assets, icons, manifest, and `/offline` fallback — authenticated HTML navigation responses are never stored in Cache Storage. Logout always scrubs IndexedDB, non-shell Cache Storage, and user-specific `sessionStorage` markers even offline; account deletion scrubs browser storage only after server confirmation.
 - **Account Deletion:** Deletes `/users/{uid}` recursively via `db.recursiveDelete`, removes matching `/notification_jobs` documents, cleans optional Storage receipts, and calls `adminAuth.deleteUser(uid)`.
-- **PWA Push & iOS/iPadOS Disclosure:** On iOS/iPadOS, Web Push requires iOS 16.4+ and installing the PWA to the Home Screen via Safari Share -> "Add to Home Screen". Notification Center explicitly discloses that PWA Web Push depends on OS background/network policies and is not a guaranteed native alarm clock.
+- **PWA Push & iOS/iPadOS Disclosure:** On iOS/iPadOS, Web Push requires iOS 16.4+ and installing the PWA to the Home Screen via Safari Share → "Add to Home Screen". Notification Center explicitly discloses that PWA Web Push depends on OS background/network policies and is not a guaranteed native alarm clock.

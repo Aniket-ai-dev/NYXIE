@@ -12,7 +12,7 @@ import {
   StatusBanner,
 } from "@/components/ui/primitives";
 import { formatUtcInUserTz } from "@/lib/date";
-import { PROVIDER_MODEL_CATALOG } from "@/modules/ai/providers";
+import { PROVIDER_MODEL_CATALOG } from "@/modules/ai/catalog";
 import type {
   AiPreferencesRow,
   AiProviderName,
@@ -207,11 +207,12 @@ export function AiConfigClient({
               <input
                 type="checkbox"
                 name="auto_apply_mutations"
-                defaultChecked={preferences.auto_apply_mutations ?? true}
+                defaultChecked={preferences.auto_apply_mutations === true}
                 className="h-4 w-4 accent-[#111111]"
               />
               <span>
-                Auto-apply schedule &amp; AI changes immediately (with Undo)
+                Auto-apply low-risk changes (financial, destructive &amp;
+                preference actions always require confirmation)
               </span>
             </label>
           </div>

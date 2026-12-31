@@ -49,6 +49,7 @@ export interface TransactionRow {
   id: string;
   user_id: string;
   wallet_id: string | null;
+  destination_wallet_id?: string | null;
   budget_id: string | null;
   category_id: string | null;
   type: TransactionType;

@@ -3,7 +3,7 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Globe, Search } from "lucide-react";
 import { Input, Select } from "@/components/ui/primitives";
-import { isValidIanaTimezone } from "@/lib/date";
+import { isValidIanaTimezone, resolveTimezone } from "@/lib/date";
 import {
   getTimezoneOptions,
   type TimezoneOption,
@@ -60,7 +60,7 @@ export function TimezoneSelect({
   const detectedTz = useMemo(() => {
     if (!isHydrated || typeof Intl === "undefined") return null;
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return tz && isValidIanaTimezone(tz) ? tz : null;
+    return tz && isValidIanaTimezone(tz) ? resolveTimezone(tz) : null;
   }, [isHydrated]);
 
   const allOptions = useMemo(() => {
@@ -117,7 +117,7 @@ export function TimezoneSelect({
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (tz && isValidIanaTimezone(tz)) {
       setQuery("");
-      updateSelected(tz);
+      updateSelected(resolveTimezone(tz));
     }
   }
 
@@ -137,7 +137,7 @@ export function TimezoneSelect({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={`Filter ${allOptions.length} timezones (city, UTC+5:30, IST)...`}
-            className="min-h-[38px] pl-8 text-xs"
+            className="min-h-[44px] sm:min-h-[38px] pl-8 text-base sm:text-xs"
           />
         </div>
         <button
@@ -148,7 +148,7 @@ export function TimezoneSelect({
               ? `Use browser timezone (${detectedTz})`
               : "Detect browser timezone"
           }
-          className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border-2 border-[var(--border-ink)] bg-[var(--surface-elevated)] px-3 text-xs font-bold text-[var(--text-primary)] shadow-[2px_2px_0_var(--shadow-ink)] hover:bg-[#FDFD96] hover:text-[#111111] cursor-pointer transition-colors"
+          className="inline-flex min-h-[44px] sm:min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border-2 border-[var(--border-ink)] bg-[var(--surface-elevated)] px-3 text-xs font-bold text-[var(--text-primary)] shadow-[2px_2px_0_var(--shadow-ink)] hover:bg-[#FDFD96] hover:text-[#111111] cursor-pointer transition-colors"
         >
           <Globe className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Detect</span>

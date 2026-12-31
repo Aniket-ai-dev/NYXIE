@@ -1,6 +1,9 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerEnv } from "@/lib/env";
+import { recordSecurityEvent } from "@/lib/security/audit";
+import { getTrustedClientIp } from "@/lib/security/client-ip";
+import { checkRateLimitAsync } from "@/lib/security/rate-limit";
 import { toSafeErrorResponse } from "@/lib/security/sanitize";
 import { dispatchDueNotificationJobs } from "@/modules/notifications/scheduler";
 
@@ -13,16 +16,11 @@ function secretsMatchConstantTime(candidate: string, expected: string): boolean 
   return crypto.timingSafeEqual(hashA, hashB);
 }
 
-function isAuthorizedCron(request: NextRequest): {
-  authorized: boolean;
-  reason: string;
-} {
+function isAuthorizedCron(request: NextRequest): boolean {
   const { cronSecret } = getServerEnv();
+  // Require CRON_SECRET in production, Vercel preview/staging, and whenever configured (FIX-021).
   if (!cronSecret) {
-    if (process.env.NODE_ENV !== "production") {
-      return { authorized: true, reason: "dev_no_secret" };
-    }
-    return { authorized: false, reason: "missing_server_secret" };
+    return false;
   }
 
   const headerSecret = request.headers.get("x-cron-secret")?.trim() ?? "";
@@ -30,43 +28,67 @@ function isAuthorizedCron(request: NextRequest): {
   const bearerSecret = authHeader.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? "";
 
   if (headerSecret && secretsMatchConstantTime(headerSecret, cronSecret)) {
-    return { authorized: true, reason: "x-cron-secret" };
+    return true;
   }
   if (bearerSecret && secretsMatchConstantTime(bearerSecret, cronSecret)) {
-    return { authorized: true, reason: "bearer" };
+    return true;
   }
-  if (!headerSecret && !bearerSecret) {
-    return { authorized: false, reason: "missing_request_secret" };
-  }
-  return { authorized: false, reason: "invalid_secret" };
+  return false;
 }
 
 export async function POST(request: NextRequest) {
   const startedAt = Date.now();
+  const clientIp = getTrustedClientIp(request);
+
   try {
-    const auth = isAuthorizedCron(request);
-    if (!auth.authorized) {
-      console.warn("[cron/notifications] Unauthorized request", {
-        reason: auth.reason,
-        timestamp: new Date().toISOString(),
+    const rate = await checkRateLimitAsync(`cron:notifications:${clientIp}`, 12, 60_000);
+    if (rate.unavailable) {
+      return NextResponse.json(
+        { error: "Service temporarily unavailable." },
+        { status: 503 }
+      );
+    }
+    if (!rate.allowed) {
+      recordSecurityEvent("rate_limit.exceeded", {
+        key: "cron:notifications",
+        ip: clientIp,
       });
       return NextResponse.json(
-        { error: "Unauthorized", reason: auth.reason },
-        { status: 401 }
+        { error: "Rate limit exceeded." },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSeconds) },
+        }
       );
+    }
+
+    if (!isAuthorizedCron(request)) {
+      recordSecurityEvent("cron.unauthorized", {
+        path: "/api/cron/notifications",
+        ip: clientIp,
+      });
+      // Generic 401 without revealing internal auth failure reason (FIX-021).
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const result = await dispatchDueNotificationJobs(new Date());
     console.info("[cron/notifications] Completed", {
-      authVia: auth.reason,
       durationMs: Date.now() - startedAt,
-      ...result,
+      processed: result.processed,
+      sentCount: result.sentCount,
+      deferredCount: result.deferredCount,
+      skippedCount: result.skippedCount,
+      failedCount: result.failedCount,
+      retriedCount: result.retriedCount,
+      pushSentCount: result.pushSentCount,
+      pushFailedCount: result.pushFailedCount,
+      expiredRemovedCount: result.expiredRemovedCount,
     });
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {
     console.error("[cron/notifications] Execution failed", {
       durationMs: Date.now() - startedAt,
-      error: error instanceof Error ? error.message : String(error),
+      code: error instanceof Error ? error.name : "ERROR",
     });
     return toSafeErrorResponse(error);
   }

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { AppShell } from "@/components/layout/AppShell";
+import { resolveTimezone } from "@/lib/date";
 import { TimezoneSelect } from "@/components/ui/TimezoneSelect";
 import { SettingsFormClient } from "@/app/(dashboard)/settings/SettingsFormClient";
 import type {
@@ -134,7 +135,7 @@ describe("Theme Mode synchronization & Full IANA Timezone Picker", () => {
     fireEvent.click(screen.getByRole("button", { name: /Detect/i }));
     const resolvedTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (resolvedTz) {
-      expect(onChange).toHaveBeenCalledWith(resolvedTz);
+      expect(onChange).toHaveBeenCalledWith(resolveTimezone(resolvedTz));
     }
   });
 

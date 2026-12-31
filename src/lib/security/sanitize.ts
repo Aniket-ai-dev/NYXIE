@@ -4,11 +4,18 @@ import { ZodError } from "zod";
 export class AppHttpError extends Error {
   status: number;
   code: string;
+  retryAfterSeconds?: number;
 
-  constructor(message: string, status = 400, code = "BAD_REQUEST") {
+  constructor(
+    message: string,
+    status = 400,
+    code = "BAD_REQUEST",
+    retryAfterSeconds?: number
+  ) {
     super(message);
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -19,15 +26,37 @@ export function sanitizePlainText(input: string, maxLength = 2000): string {
     .slice(0, maxLength);
 }
 
+/**
+ * Strips path separators, traversal sequences (`..`), leading dots, and unsafe
+ * characters so user filenames can never escape directories or hide extensions.
+ */
 export function sanitizeFilename(name: string): string {
-  return name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120) || "file";
+  const base = name.split(/[\\/]/).pop() ?? "";
+  const cleaned = base
+    .replace(/\.\.+/g, "_")
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/^[._-]+/, "")
+    .replace(/_+/g, "_")
+    .slice(0, 100);
+  return cleaned || "file";
+}
+
+export function sanitizeLogValue(value: unknown, maxLength = 120): string {
+  return String(value ?? "")
+    .replace(/[\r\n\t\u0000-\u001F\u007F]+/g, " ")
+    .trim()
+    .slice(0, maxLength);
 }
 
 export function toSafeErrorResponse(error: unknown) {
   if (error instanceof AppHttpError) {
+    const headers: Record<string, string> = {};
+    if (error.retryAfterSeconds && error.retryAfterSeconds > 0) {
+      headers["Retry-After"] = String(Math.ceil(error.retryAfterSeconds));
+    }
     return NextResponse.json(
       { error: error.message, code: error.code },
-      { status: error.status }
+      { status: error.status, headers }
     );
   }
 
@@ -42,6 +71,16 @@ export function toSafeErrorResponse(error: unknown) {
         })),
       },
       { status: 422 }
+    );
+  }
+
+  if (error instanceof SyntaxError) {
+    return NextResponse.json(
+      {
+        error: "Invalid JSON payload.",
+        code: "INVALID_JSON",
+      },
+      { status: 400 }
     );
   }
 

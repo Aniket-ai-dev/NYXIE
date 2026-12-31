@@ -390,6 +390,8 @@ export const EXPORT_COLLECTIONS = [
   "notification_history",
 ] as const;
 
+const MAX_EXPORT_AUDIT_LOGS = 5_000;
+
 export async function exportUserSnapshot(userId: string) {
   const identity = await getUserIdentityBundle(userId);
   if (!identity) {
@@ -397,6 +399,8 @@ export async function exportUserSnapshot(userId: string) {
   }
 
   const domainData: Record<string, unknown[]> = {};
+  let auditLogs: AuditLogRow[] = identity.recentAuditLogs;
+  let auditLogsHasMore = false;
 
   if (isFirebaseConfigured()) {
     const db = getAdminDb();
@@ -409,13 +413,21 @@ export async function exportUserSnapshot(userId: string) {
       })
     );
 
-    const [notifPrefSnap, aiPrefSnap, nutrGoalSnap, aiConnSnap] =
+    const [notifPrefSnap, aiPrefSnap, nutrGoalSnap, aiConnSnap, allAuditSnap] =
       await Promise.all([
         userMetaDoc(db, userId, "notification_preferences").get(),
         userMetaDoc(db, userId, "ai_preferences").get(),
         userMetaDoc(db, userId, "nutrition_goals").get(),
         userCollection(db, userId, "ai_connections").get(),
+        userCollection(db, userId, "audit_logs")
+          .orderBy("created_at", "desc")
+          .limit(MAX_EXPORT_AUDIT_LOGS + 1)
+          .get(),
       ]);
+
+    const mappedAudit = allAuditSnap.docs.map((d) => d.data() as AuditLogRow);
+    auditLogsHasMore = mappedAudit.length > MAX_EXPORT_AUDIT_LOGS;
+    auditLogs = mappedAudit.slice(0, MAX_EXPORT_AUDIT_LOGS);
 
     domainData.notification_preferences = notifPrefSnap.exists
       ? [notifPrefSnap.data()]
@@ -440,6 +452,9 @@ export async function exportUserSnapshot(userId: string) {
     });
   } else if (isLocalHarnessAllowed()) {
     const state = loadHarnessState();
+    const userAudit = state.audit_logs.filter((a) => a.user_id === userId);
+    auditLogsHasMore = userAudit.length > MAX_EXPORT_AUDIT_LOGS;
+    auditLogs = userAudit.slice(0, MAX_EXPORT_AUDIT_LOGS);
     for (const table of [
       ...EXPORT_COLLECTIONS,
       "ai_preferences",
@@ -469,7 +484,9 @@ export async function exportUserSnapshot(userId: string) {
     profile: identity.profile,
     preferences: identity.preferences,
     settings: identity.settings,
-    auditLogs: identity.recentAuditLogs,
+    auditLogs,
+    auditLogsCount: auditLogs.length,
+    auditLogsHasMore,
     modules: domainData,
   };
 }

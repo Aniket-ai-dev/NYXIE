@@ -9,14 +9,15 @@ import {
 import { addMinor } from "@/lib/money";
 import { recordAuditLog } from "@/lib/security/audit";
 import { AppHttpError, sanitizePlainText } from "@/lib/security/sanitize";
-import {
-  createTransaction,
-  getTransactionById,
-} from "@/modules/finance/service";
-import type { TransactionRow, WalletRow } from "@/modules/finance/types";
+import type {
+  BudgetRow,
+  TransactionRow,
+  WalletRow,
+} from "@/modules/finance/types";
 import {
   getHarnessCollection,
   mutateHarnessCollection,
+  mutateHarnessState,
 } from "@/services/database/harness";
 import type {
   ProductPriceRow,
@@ -571,6 +572,14 @@ export async function deleteShoppingList(
     if (!listSnap.exists) {
       throw new AppHttpError("Shopping list not found.", 404, "NOT_FOUND");
     }
+    const existingList = listSnap.data() as ShoppingListRow;
+    if (existingList.status === "purchased") {
+      throw new AppHttpError(
+        "Purchased shopping lists are locked and cannot be deleted while linked to an expense.",
+        409,
+        "LIST_LOCKED"
+      );
+    }
 
     const itemsSnap = await userCollection(db, userId, "shopping_list_items")
       .where("shopping_list_id", "==", listId)
@@ -599,37 +608,29 @@ export async function deleteShoppingList(
     throw new AppHttpError("Database unavailable", 503);
   }
 
-  const removed = mutateHarnessCollection<ShoppingListRow>(
-    "shopping_lists",
-    userId,
-    (allRows) => {
-      const exists = allRows.some(
-        (l) => l.id === listId && l.user_id === userId
-      );
-      if (!exists) return { nextRows: allRows, result: false };
-      return {
-        nextRows: allRows.filter(
-          (l) => !(l.id === listId && l.user_id === userId)
-        ),
-        result: true,
-      };
+  mutateHarnessState((state) => {
+    const lists = (state.collections.shopping_lists ??
+      []) as unknown as ShoppingListRow[];
+    const target = lists.find((l) => l.id === listId && l.user_id === userId);
+    if (!target) {
+      throw new AppHttpError("Shopping list not found.", 404, "NOT_FOUND");
     }
-  ) as boolean;
-
-  if (!removed) {
-    throw new AppHttpError("Shopping list not found.", 404, "NOT_FOUND");
-  }
-
-  mutateHarnessCollection<ShoppingListItemRow>(
-    "shopping_list_items",
-    userId,
-    (allRows) => ({
-      nextRows: allRows.filter(
-        (item) => !(item.shopping_list_id === listId && item.user_id === userId)
-      ),
-      result: true,
-    })
-  );
+    if (target.status === "purchased") {
+      throw new AppHttpError(
+        "Purchased shopping lists are locked and cannot be deleted while linked to an expense.",
+        409,
+        "LIST_LOCKED"
+      );
+    }
+    state.collections.shopping_lists = lists.filter(
+      (l) => !(l.id === listId && l.user_id === userId)
+    ) as unknown as Array<Record<string, unknown>>;
+    const items = (state.collections.shopping_list_items ??
+      []) as unknown as ShoppingListItemRow[];
+    state.collections.shopping_list_items = items.filter(
+      (item) => !(item.shopping_list_id === listId && item.user_id === userId)
+    ) as unknown as Array<Record<string, unknown>>;
+  });
 
   await recordAuditLog({
     userId,
@@ -656,6 +657,13 @@ export async function addShoppingListItem(
   const detail = await getShoppingListDetail(userId, listId);
   if (!detail) {
     throw new AppHttpError("Shopping list not found.", 404, "NOT_FOUND");
+  }
+  if (detail.list.status === "purchased") {
+    throw new AppHttpError(
+      "Purchased shopping lists are locked. Create a new list instead.",
+      409,
+      "LIST_LOCKED"
+    );
   }
 
   const now = new Date().toISOString();
@@ -743,6 +751,19 @@ export async function updateShoppingListItem(
   if (isFirebaseConfigured()) {
     const db = getAdminDb();
     if (!db) throw new AppHttpError("Firestore unavailable", 503);
+    const listSnap = await userCollection(db, userId, "shopping_lists")
+      .doc(listId)
+      .get();
+    if (!listSnap.exists) {
+      throw new AppHttpError("Shopping list not found.", 404, "NOT_FOUND");
+    }
+    if ((listSnap.data() as ShoppingListRow).status === "purchased") {
+      throw new AppHttpError(
+        "Purchased shopping lists are locked and cannot be edited.",
+        409,
+        "LIST_LOCKED"
+      );
+    }
     const ref = userCollection(db, userId, "shopping_list_items").doc(
       patch.itemId
     );
@@ -770,6 +791,17 @@ export async function updateShoppingListItem(
   }
 
   if (!isLocalHarnessAllowed()) throw new AppHttpError("Database unavailable", 503);
+  const existingDetail = await getShoppingListDetail(userId, listId);
+  if (!existingDetail) {
+    throw new AppHttpError("Shopping list not found.", 404, "NOT_FOUND");
+  }
+  if (existingDetail.list.status === "purchased") {
+    throw new AppHttpError(
+      "Purchased shopping lists are locked and cannot be edited.",
+      409,
+      "LIST_LOCKED"
+    );
+  }
   const updated = mutateHarnessCollection<ShoppingListItemRow>(
     "shopping_list_items",
     userId,
@@ -838,6 +870,19 @@ export async function deleteShoppingListItem(
   if (isFirebaseConfigured()) {
     const db = getAdminDb();
     if (!db) throw new AppHttpError("Firestore unavailable", 503);
+    const listSnap = await userCollection(db, userId, "shopping_lists")
+      .doc(listId)
+      .get();
+    if (!listSnap.exists) {
+      throw new AppHttpError("Shopping list not found.", 404, "NOT_FOUND");
+    }
+    if ((listSnap.data() as ShoppingListRow).status === "purchased") {
+      throw new AppHttpError(
+        "Purchased shopping lists are locked and items cannot be removed.",
+        409,
+        "LIST_LOCKED"
+      );
+    }
     const ref = userCollection(db, userId, "shopping_list_items").doc(itemId);
     const snap = await ref.get();
     if (!snap.exists) throw new AppHttpError("Item not found", 404, "NOT_FOUND");
@@ -851,6 +896,17 @@ export async function deleteShoppingListItem(
   }
 
   if (!isLocalHarnessAllowed()) throw new AppHttpError("Database unavailable", 503);
+  const existingDetail = await getShoppingListDetail(userId, listId);
+  if (!existingDetail) {
+    throw new AppHttpError("Shopping list not found.", 404, "NOT_FOUND");
+  }
+  if (existingDetail.list.status === "purchased") {
+    throw new AppHttpError(
+      "Purchased shopping lists are locked and items cannot be removed.",
+      409,
+      "LIST_LOCKED"
+    );
+  }
   const removed = mutateHarnessCollection<ShoppingListItemRow>(
     "shopping_list_items",
     userId,
@@ -897,6 +953,7 @@ export async function confirmShoppingListPurchase(
     currency: string;
     item_actuals?: Array<{
       item_id: string;
+      quantity?: number;
       actual_unit_price_minor: number;
       purchased: boolean;
     }>;
@@ -973,6 +1030,25 @@ export async function confirmShoppingListPurchase(
         ? userCollection(db, userId, "wallets").doc(targetWalletId)
         : null;
       const walletSnap = walletRef ? await tx.get(walletRef) : null;
+      if (walletRef && !walletSnap?.exists) {
+        throw new AppHttpError(
+          "Selected wallet was not found.",
+          404,
+          "NOT_FOUND"
+        );
+      }
+      if (targetBudgetId) {
+        const budgetSnap = await tx.get(
+          userCollection(db, userId, "budgets").doc(targetBudgetId)
+        );
+        if (!budgetSnap.exists) {
+          throw new AppHttpError(
+            "Selected budget was not found.",
+            404,
+            "NOT_FOUND"
+          );
+        }
+      }
 
       // Step 1 & price observation
       const priceCol = userCollection(db, userId, "product_prices");
@@ -981,10 +1057,14 @@ export async function confirmShoppingListPurchase(
         const adj = itemActualMap.get(item.id);
         let nextStatus = item.status;
         let nextActualPrice = item.actual_unit_price_minor;
+        let nextQty = item.quantity;
 
         if (adj) {
           nextStatus = adj.purchased ? "purchased" : "skipped";
           nextActualPrice = adj.actual_unit_price_minor;
+          if (adj.quantity !== undefined && adj.quantity > 0) {
+            nextQty = adj.quantity;
+          }
         } else if (item.status === "planned" || item.status === "in_cart") {
           nextStatus = "purchased";
           nextActualPrice =
@@ -993,6 +1073,7 @@ export async function confirmShoppingListPurchase(
 
         tx.update(itemDoc.ref, {
           status: nextStatus,
+          quantity: nextQty,
           actual_unit_price_minor: nextActualPrice,
           updated_at: now,
         });
@@ -1097,138 +1178,198 @@ export async function confirmShoppingListPurchase(
     return outcome;
   }
 
-  // Local Harness Mode
-  const detail = await getShoppingListDetail(userId, listId);
-  if (!detail) {
-    throw new AppHttpError("Shopping list not found.", 404, "NOT_FOUND");
-  }
-
-  if (detail.list.linked_transaction_id) {
-    const existingTx = await getTransactionById(
-      userId,
-      detail.list.linked_transaction_id
-    );
-    if (existingTx) {
-      return {
-        list: detail.list,
-        transaction: existingTx,
-        deduplicated: true,
-      };
-    }
-  }
-
+  // Local Harness Mode — atomic single-state mutation with idempotency checked
+  // BEFORE mutating items or inserting price history (FIX-006 / FIX-009).
   if (!isLocalHarnessAllowed()) {
     throw new AppHttpError("Database unavailable", 503);
   }
 
-  mutateHarnessCollection<ShoppingListItemRow>(
-    "shopping_list_items",
-    userId,
-    (allRows) => ({
-      nextRows: allRows.map((item) => {
-        if (item.shopping_list_id !== listId || item.user_id !== userId) {
-          return item;
-        }
-        const adj = itemActualMap.get(item.id);
-        if (adj) {
-          return {
-            ...item,
-            status: adj.purchased ? "purchased" : "skipped",
-            actual_unit_price_minor: adj.actual_unit_price_minor,
-            updated_at: now,
-          };
-        }
-        if (item.status === "planned" || item.status === "in_cart") {
-          return {
-            ...item,
-            status: "purchased",
-            actual_unit_price_minor:
-              item.actual_unit_price_minor ?? item.estimated_unit_price_minor,
-            updated_at: now,
-          };
-        }
-        return item;
-      }),
-      result: true,
-    })
-  );
+  const outcome = mutateHarnessState<{
+    list: ShoppingListRow;
+    transaction: TransactionRow;
+    deduplicated: boolean;
+  }>((state) => {
+    const lists = (state.collections.shopping_lists ??
+      []) as unknown as ShoppingListRow[];
+    const items = (state.collections.shopping_list_items ??
+      []) as unknown as ShoppingListItemRow[];
+    const txRows = (state.collections.transactions ??
+      []) as unknown as TransactionRow[];
+    const wallets = (state.collections.wallets ?? []) as unknown as WalletRow[];
+    const budgets = (state.collections.budgets ?? []) as unknown as BudgetRow[];
+    const prices = (state.collections.product_prices ??
+      []) as unknown as ProductPriceRow[];
 
-  for (const item of detail.items) {
-    if (!item.product_id || item.status === "skipped") continue;
-    const adj = itemActualMap.get(item.id);
-    if (adj && !adj.purchased) continue;
-    const unitPrice =
-      adj?.actual_unit_price_minor ??
-      item.actual_unit_price_minor ??
-      item.estimated_unit_price_minor;
-    if (unitPrice > 0) {
-      await recordProductPrice(userId, item.product_id, {
-        unit_price_minor: unitPrice,
-        unit: item.unit,
-        quantity_basis: 1,
-        store_name: "",
-      });
+    const list = lists.find((l) => l.id === listId && l.user_id === userId);
+    if (!list) {
+      throw new AppHttpError("Shopping list not found.", 404, "NOT_FOUND");
     }
-  }
 
-  const { transaction, deduplicated } = await createTransaction(
-    userId,
-    {
-      wallet_id: input.wallet_id ?? detail.list.target_wallet_id ?? null,
-      budget_id: input.budget_id ?? detail.list.target_budget_id ?? null,
+    // Step 5a: already linked to transaction
+    if (list.linked_transaction_id) {
+      const linkedTx = txRows.find(
+        (t) => t.id === list.linked_transaction_id && t.user_id === userId
+      );
+      if (linkedTx) {
+        return { list, transaction: linkedTx, deduplicated: true };
+      }
+    }
+
+    // Step 5b: idempotency key already used — MUST check before item/price writes
+    const dupTx = txRows.find(
+      (t) => t.user_id === userId && t.idempotency_key === effectiveKey
+    );
+    if (dupTx) {
+      return { list, transaction: dupTx, deduplicated: true };
+    }
+
+    const targetWalletId = input.wallet_id ?? list.target_wallet_id ?? null;
+    const targetBudgetId = input.budget_id ?? list.target_budget_id ?? null;
+    if (
+      targetWalletId &&
+      !wallets.some((w) => w.id === targetWalletId && w.user_id === userId)
+    ) {
+      throw new AppHttpError("Selected wallet was not found.", 404, "NOT_FOUND");
+    }
+    if (
+      targetBudgetId &&
+      !budgets.some((b) => b.id === targetBudgetId && b.user_id === userId)
+    ) {
+      throw new AppHttpError("Selected budget was not found.", 404, "NOT_FOUND");
+    }
+
+    const newPrices: ProductPriceRow[] = [];
+    const nextItems = items.map((item) => {
+      if (item.shopping_list_id !== listId || item.user_id !== userId) {
+        return item;
+      }
+      const adj = itemActualMap.get(item.id);
+      let nextStatus = item.status;
+      let nextActualPrice = item.actual_unit_price_minor;
+      let nextQty = item.quantity;
+
+      if (adj) {
+        nextStatus = adj.purchased ? "purchased" : "skipped";
+        nextActualPrice = adj.actual_unit_price_minor;
+        if (adj.quantity !== undefined && adj.quantity > 0) {
+          nextQty = adj.quantity;
+        }
+      } else if (item.status === "planned" || item.status === "in_cart") {
+        nextStatus = "purchased";
+        nextActualPrice =
+          item.actual_unit_price_minor ?? item.estimated_unit_price_minor;
+      }
+
+      if (
+        item.product_id &&
+        nextStatus === "purchased" &&
+        nextActualPrice &&
+        nextActualPrice > 0
+      ) {
+        newPrices.push({
+          id: crypto.randomUUID(),
+          user_id: userId,
+          product_id: item.product_id,
+          unit_price_minor: nextActualPrice,
+          unit: item.unit,
+          quantity_basis: 1,
+          store_name: "",
+          observed_at: now,
+          created_at: now,
+        });
+      }
+
+      return {
+        ...item,
+        status: nextStatus,
+        quantity: nextQty,
+        actual_unit_price_minor: nextActualPrice,
+        updated_at: now,
+      };
+    });
+
+    const newTx: TransactionRow = {
+      id: crypto.randomUUID(),
+      user_id: userId,
+      wallet_id: targetWalletId,
+      destination_wallet_id: null,
+      budget_id: targetBudgetId,
+      category_id: null,
       type: "expense",
       status: "actual",
       amount_minor: input.actual_total_minor,
       currency: input.currency.toUpperCase(),
       category_name: "Groceries & Ration",
       payment_method: "upi",
-      merchant_or_title: `Ration: ${detail.list.title}`,
+      merchant_or_title: `Ration: ${list.title}`,
       notes: "Confirmed grocery purchase",
       source_module: "ration",
       source_id: listId,
-    },
-    effectiveKey
-  );
+      receipt_path: null,
+      occurred_at: now,
+      idempotency_key: effectiveKey,
+      created_at: now,
+      updated_at: now,
+    };
 
-  const updatedList = mutateHarnessCollection<ShoppingListRow>(
-    "shopping_lists",
-    userId,
-    (allRows) => {
-      let result: ShoppingListRow | null = null;
-      const nextRows = allRows.map((l) => {
-        if (l.id === listId && l.user_id === userId) {
-          result = {
-            ...l,
-            status: "purchased",
-            actual_total_minor: input.actual_total_minor,
-            target_wallet_id: input.wallet_id ?? l.target_wallet_id,
-            target_budget_id: input.budget_id ?? l.target_budget_id,
-            linked_transaction_id: transaction.id,
-            confirmed_at: now,
-            updated_at: now,
-          };
-          return result;
-        }
-        return l;
-      });
-      return { nextRows, result };
-    }
-  ) as ShoppingListRow;
-
-  await recordAuditLog({
-    userId,
-    action: "ration.purchase_confirmed",
-    entityType: "shopping_list",
-    entityId: listId,
-    metadata: {
-      transaction_id: transaction.id,
+    const updatedList: ShoppingListRow = {
+      ...list,
+      status: "purchased",
       actual_total_minor: input.actual_total_minor,
-    },
+      target_wallet_id: targetWalletId,
+      target_budget_id: targetBudgetId,
+      linked_transaction_id: newTx.id,
+      confirmed_at: now,
+      updated_at: now,
+    };
+
+    state.collections.shopping_list_items = nextItems as unknown as Array<
+      Record<string, unknown>
+    >;
+    state.collections.product_prices = [
+      ...prices,
+      ...newPrices,
+    ] as unknown as Array<Record<string, unknown>>;
+    state.collections.transactions = [...txRows, newTx] as unknown as Array<
+      Record<string, unknown>
+    >;
+    state.collections.wallets = (targetWalletId
+      ? wallets.map((w) =>
+          w.id === targetWalletId && w.user_id === userId
+            ? {
+                ...w,
+                current_balance_minor: addMinor(
+                  w.current_balance_minor,
+                  -input.actual_total_minor
+                ),
+                updated_at: now,
+              }
+            : w
+        )
+      : wallets) as unknown as Array<Record<string, unknown>>;
+    state.collections.shopping_lists = lists.map((l) =>
+      l.id === listId && l.user_id === userId ? updatedList : l
+    ) as unknown as Array<Record<string, unknown>>;
+
+    return {
+      list: updatedList,
+      transaction: newTx,
+      deduplicated: false,
+    };
   });
 
-  return {
-    list: updatedList,
-    transaction,
-    deduplicated,
-  };
+  if (!outcome.deduplicated) {
+    await recordAuditLog({
+      userId,
+      action: "ration.purchase_confirmed",
+      entityType: "shopping_list",
+      entityId: listId,
+      metadata: {
+        transaction_id: outcome.transaction.id,
+        actual_total_minor: input.actual_total_minor,
+      },
+    });
+  }
+
+  return outcome;
 }

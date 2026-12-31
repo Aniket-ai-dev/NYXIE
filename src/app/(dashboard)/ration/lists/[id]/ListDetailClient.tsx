@@ -13,7 +13,12 @@ import {
   Select,
   StatusBanner,
 } from "@/components/ui/primitives";
-import { formatMinorCurrency, parseMajorToMinor } from "@/lib/money";
+import { apiMutate } from "@/lib/client/api";
+import {
+  formatMinorCurrency,
+  minorToDecimalInput,
+  parseMajorToMinor,
+} from "@/lib/money";
 import { mutateWithOfflineFallback } from "@/lib/offline/sync-engine";
 import type {
   ProductPriceRow,
@@ -50,6 +55,10 @@ export function ListDetailClient({
   const [estPriceMajor, setEstPriceMajor] = useState("0");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editQty, setEditQty] = useState("1");
+  const [editPriceMajor, setEditPriceMajor] = useState("0");
+  const [itemSaving, setItemSaving] = useState(false);
 
   const totals = computeShoppingListTotals(items);
   const isLocked = list.status === "purchased";
@@ -64,7 +73,7 @@ export function ListDetailClient({
     const prodPrices = prices.filter((pr) => pr.product_id === prod.id);
     const summary = summarizePriceHistory(prodPrices);
     if (summary.latestMinor !== null) {
-      setEstPriceMajor((summary.latestMinor / 100).toFixed(2));
+      setEstPriceMajor(minorToDecimalInput(summary.latestMinor, currency));
     }
   }
 
@@ -111,17 +120,78 @@ export function ListDetailClient({
   }
 
   async function toggleStatus(item: ShoppingListItemRow) {
+    setError(null);
     const nextStatus: ShoppingItemStatus =
       item.status === "planned"
         ? "in_cart"
         : item.status === "in_cart"
           ? "planned"
           : item.status;
-    await fetch(`/api/ration/lists/${list.id}/items`, {
+    const res = await apiMutate(`/api/ration/lists/${list.id}/items`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ itemId: item.id, status: nextStatus }),
+      body: { itemId: item.id, status: nextStatus },
     });
+    if (!res.ok) {
+      setError(res.error ?? "Could not update item status.");
+      return;
+    }
+    router.refresh();
+  }
+
+  function beginEditItem(item: ShoppingListItemRow) {
+    setError(null);
+    setEditingItemId(item.id);
+    setEditQty(String(item.quantity));
+    setEditPriceMajor(
+      minorToDecimalInput(item.estimated_unit_price_minor, currency)
+    );
+  }
+
+  async function handleSaveItemEdit(item: ShoppingListItemRow) {
+    setError(null);
+    const parsedQty = Number(editQty);
+    if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
+      setError("Quantity must be greater than zero.");
+      return;
+    }
+    let estMinor: number;
+    try {
+      estMinor = parseMajorToMinor(editPriceMajor || "0", currency);
+    } catch {
+      setError("Enter a valid unit price.");
+      return;
+    }
+    setItemSaving(true);
+    try {
+      const res = await apiMutate(`/api/ration/lists/${list.id}/items`, {
+        method: "PATCH",
+        body: {
+          itemId: item.id,
+          quantity: parsedQty,
+          estimated_unit_price_minor: estMinor,
+        },
+      });
+      if (!res.ok) {
+        setError(res.error ?? "Could not update item.");
+        return;
+      }
+      setEditingItemId(null);
+      router.refresh();
+    } finally {
+      setItemSaving(false);
+    }
+  }
+
+  async function handleDeleteItem(itemId: string) {
+    setError(null);
+    const res = await apiMutate(`/api/ration/lists/${list.id}/items`, {
+      method: "DELETE",
+      body: { itemId },
+    });
+    if (!res.ok) {
+      setError(res.error ?? "Could not remove item.");
+      return;
+    }
     router.refresh();
   }
 
@@ -254,55 +324,115 @@ export function ListDetailClient({
       ) : null}
 
       {items.length ? (
-        <EditorialCard>
+        <EditorialCard className="space-y-3">
+          {error && isLocked ? <StatusBanner tone="error" message={error} /> : null}
           <ul className="divide-y divide-[var(--border-subtle)]">
             {items.map((item) => {
               const lineEst = computeLineCostMinor(
                 item.quantity,
                 item.estimated_unit_price_minor
               );
+              const isEditing = editingItemId === item.id;
               return (
                 <li
                   key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm"
+                  className="py-3 text-sm space-y-2.5"
                 >
-                  <div className="flex items-center gap-3">
-                    {!isLocked ? (
-                      <input
-                        type="checkbox"
-                        aria-label={`Mark ${item.item_name} in cart`}
-                        checked={item.status === "in_cart"}
-                        onChange={() => toggleStatus(item)}
-                        className="h-4 w-4 accent-[#111111]"
-                      />
-                    ) : null}
-                    <div>
-                      <p className="font-medium">{item.item_name}</p>
-                      <p className="text-xs text-[var(--text-muted)]">
-                        {item.quantity} {item.unit} @{" "}
-                        {formatMinorCurrency(
-                          item.estimated_unit_price_minor,
-                          currency
-                        )}
-                      </p>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      {!isLocked ? (
+                        <input
+                          type="checkbox"
+                          aria-label={`Mark ${item.item_name} in cart`}
+                          checked={item.status === "in_cart"}
+                          onChange={() => toggleStatus(item)}
+                          className="h-5 w-5 accent-[#111111]"
+                        />
+                      ) : null}
+                      <div>
+                        <p className="font-medium">{item.item_name}</p>
+                        <p className="text-xs text-[var(--text-muted)]">
+                          {item.quantity} {item.unit} @{" "}
+                          {formatMinorCurrency(
+                            item.estimated_unit_price_minor,
+                            currency
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge
+                        tone={
+                          item.status === "purchased"
+                            ? "olive"
+                            : item.status === "in_cart"
+                              ? "brand"
+                              : "neutral"
+                        }
+                      >
+                        {item.status.replace("_", " ")}
+                      </Badge>
+                      <span className="font-semibold tabular-nums">
+                        {formatMinorCurrency(lineEst, currency)}
+                      </span>
+                      {!isLocked ? (
+                        <>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              isEditing
+                                ? setEditingItemId(null)
+                                : beginEditItem(item)
+                            }
+                          >
+                            {isEditing ? "Cancel" : "Edit"}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleDeleteItem(item.id)}
+                          >
+                            Delete
+                          </Button>
+                        </>
+                      ) : null}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2.5">
-                    <Badge
-                      tone={
-                        item.status === "purchased"
-                          ? "olive"
-                          : item.status === "in_cart"
-                            ? "brand"
-                            : "neutral"
-                      }
-                    >
-                      {item.status.replace("_", " ")}
-                    </Badge>
-                    <span className="font-semibold tabular-nums">
-                      {formatMinorCurrency(lineEst, currency)}
-                    </span>
-                  </div>
+                  {isEditing && !isLocked ? (
+                    <div className="flex flex-wrap items-end gap-2 rounded-xl border-2 border-[var(--border-ink)] bg-[var(--bg-cream)] p-3">
+                      <div className="w-28">
+                        <Label htmlFor={`edit-qty-${item.id}`}>Quantity</Label>
+                        <Input
+                          id={`edit-qty-${item.id}`}
+                          inputMode="decimal"
+                          value={editQty}
+                          onChange={(e) => setEditQty(e.target.value)}
+                        />
+                      </div>
+                      <div className="w-36">
+                        <Label htmlFor={`edit-price-${item.id}`}>
+                          Unit Price ({currency})
+                        </Label>
+                        <Input
+                          id={`edit-price-${item.id}`}
+                          inputMode="decimal"
+                          value={editPriceMajor}
+                          onChange={(e) => setEditPriceMajor(e.target.value)}
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={itemSaving}
+                        onClick={() => handleSaveItemEdit(item)}
+                      >
+                        {itemSaving ? "Saving..." : "Save Item"}
+                      </Button>
+                    </div>
+                  ) : null}
                 </li>
               );
             })}

@@ -13,6 +13,7 @@ import {
   StatusBanner,
   StripedProgressBar,
 } from "@/components/ui/primitives";
+import { apiMutate } from "@/lib/client/api";
 import type {
   GoalCategory,
   GoalMilestoneRow,
@@ -40,6 +41,12 @@ export function GoalsClient({
   const [progressDrafts, setProgressDrafts] = useState<Record<string, string>>(
     {}
   );
+  const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editTarget, setEditTarget] = useState("100");
+  const [editUnit, setEditUnit] = useState("INR");
+  const [editDeadline, setEditDeadline] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
 
   async function handleCreateGoal(e: React.FormEvent) {
     e.preventDefault();
@@ -73,50 +80,113 @@ export function GoalsClient({
     }
   }
 
+  function beginEditGoal(goal: GoalRow) {
+    setError(null);
+    setEditingGoalId(goal.id);
+    setEditTitle(goal.title);
+    setEditTarget(String(goal.target_value));
+    setEditUnit(goal.unit_label);
+    setEditDeadline(goal.deadline ?? "");
+  }
+
+  async function handleSaveGoalEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingGoalId || !editTitle.trim() || editSaving) return;
+    setEditSaving(true);
+    setError(null);
+    try {
+      const res = await apiMutate(`/api/goals/${editingGoalId}`, {
+        method: "PATCH",
+        body: {
+          title: editTitle.trim(),
+          target_value: Number(editTarget) || 100,
+          unit_label: editUnit.trim() || "%",
+          deadline: editDeadline || null,
+        },
+      });
+      if (!res.ok) {
+        setError(res.error ?? "Could not update goal.");
+        return;
+      }
+      setEditingGoalId(null);
+      router.refresh();
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
   async function handleUpdateProgress(goal: GoalRow) {
     const val = Number(progressDrafts[goal.id] ?? goal.current_value);
     if (!Number.isFinite(val) || val < 0) return;
-    await fetch(`/api/goals/${goal.id}`, {
+    setError(null);
+    const res = await apiMutate(`/api/goals/${goal.id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ current_value: val }),
+      body: { current_value: val },
     });
+    if (!res.ok) {
+      setError(res.error ?? "Could not update goal progress.");
+      return;
+    }
     router.refresh();
   }
 
   async function handleAddMilestone(goalId: string) {
     const mTitle = (milestoneDrafts[goalId] ?? "").trim();
     if (!mTitle) return;
-    await fetch(`/api/goals/${goalId}/milestones`, {
+    setError(null);
+    const res = await apiMutate(`/api/goals/${goalId}/milestones`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Idempotency-Key": crypto.randomUUID(),
-      },
-      body: JSON.stringify({
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+      body: {
         title: mTitle,
         target_value: 0,
         sort_order: (milestonesByGoal[goalId] ?? []).length,
-      }),
+      },
     });
+    if (!res.ok) {
+      setError(res.error ?? "Could not add milestone.");
+      return;
+    }
     setMilestoneDrafts((prev) => ({ ...prev, [goalId]: "" }));
     router.refresh();
   }
 
   async function toggleMilestone(goalId: string, m: GoalMilestoneRow) {
-    await fetch(`/api/goals/${goalId}/milestones`, {
+    setError(null);
+    const res = await apiMutate(`/api/goals/${goalId}/milestones`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+      body: {
         milestoneId: m.id,
         is_completed: !m.is_completed,
-      }),
+      },
     });
+    if (!res.ok) {
+      setError(res.error ?? "Could not update milestone.");
+      return;
+    }
+    router.refresh();
+  }
+
+  async function deleteMilestone(goalId: string, milestoneId: string) {
+    setError(null);
+    const res = await apiMutate(`/api/goals/${goalId}/milestones`, {
+      method: "DELETE",
+      body: { milestoneId },
+    });
+    if (!res.ok) {
+      setError(res.error ?? "Could not delete milestone.");
+      return;
+    }
     router.refresh();
   }
 
   async function handleDelete(goalId: string) {
-    await fetch(`/api/goals/${goalId}`, { method: "DELETE" });
+    setError(null);
+    const res = await apiMutate(`/api/goals/${goalId}`, { method: "DELETE" });
+    if (!res.ok) {
+      setError(res.error ?? "Could not delete goal.");
+      return;
+    }
     router.refresh();
   }
 
@@ -202,6 +272,7 @@ export function GoalsClient({
                   )
                 : 0;
             const milestones = milestonesByGoal[goal.id] ?? [];
+            const isEditing = editingGoalId === goal.id;
             return (
               <EditorialCard key={goal.id} className="space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -222,15 +293,96 @@ export function GoalsClient({
                     </p>
                   </div>
 
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleDelete(goal.id)}
-                  >
-                    Delete
-                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        isEditing ? setEditingGoalId(null) : beginEditGoal(goal)
+                      }
+                    >
+                      {isEditing ? "Cancel" : "Edit"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => handleDelete(goal.id)}
+                    >
+                      Delete
+                    </Button>
+                  </div>
                 </div>
+
+                {isEditing ? (
+                  <form
+                    onSubmit={handleSaveGoalEdit}
+                    className="rounded-2xl border-2 border-[var(--border-ink)] bg-[var(--bg-cream)] p-3.5 space-y-3"
+                  >
+                    <div className="grid gap-3 sm:grid-cols-4">
+                      <div className="sm:col-span-2">
+                        <Label htmlFor={`edit-goal-title-${goal.id}`}>
+                          Goal Title
+                        </Label>
+                        <Input
+                          id={`edit-goal-title-${goal.id}`}
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor={`edit-goal-target-${goal.id}`}>
+                          Target
+                        </Label>
+                        <Input
+                          id={`edit-goal-target-${goal.id}`}
+                          type="number"
+                          min={1}
+                          value={editTarget}
+                          onChange={(e) => setEditTarget(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor={`edit-goal-unit-${goal.id}`}>
+                          Unit
+                        </Label>
+                        <Input
+                          id={`edit-goal-unit-${goal.id}`}
+                          value={editUnit}
+                          onChange={(e) => setEditUnit(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor={`edit-goal-deadline-${goal.id}`}>
+                          Deadline
+                        </Label>
+                        <Input
+                          id={`edit-goal-deadline-${goal.id}`}
+                          type="date"
+                          value={editDeadline}
+                          onChange={(e) => setEditDeadline(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setEditingGoalId(null)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button type="submit" size="sm" disabled={editSaving}>
+                        {editSaving ? "Saving..." : "Save Goal"}
+                      </Button>
+                    </div>
+                  </form>
+                ) : null}
 
                 <div className="rounded-2xl border-2 border-[#111111] bg-[#BAFCA2] px-3.5 py-2.5">
                   <StripedProgressBar valuePct={pct} />
@@ -265,26 +417,36 @@ export function GoalsClient({
                     Milestones
                   </p>
                   {milestones.map((m) => (
-                    <label
+                    <div
                       key={m.id}
-                      className="flex items-center gap-2.5 text-sm cursor-pointer"
+                      className="flex items-center justify-between gap-2"
                     >
-                      <input
-                        type="checkbox"
-                        checked={m.is_completed}
-                        onChange={() => toggleMilestone(goal.id, m)}
-                        className="h-4 w-4 accent-[#111111]"
-                      />
-                      <span
-                        className={
-                          m.is_completed
-                            ? "line-through text-[var(--text-muted)]"
-                            : ""
-                        }
+                      <label className="flex items-center gap-2.5 text-sm cursor-pointer min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={m.is_completed}
+                          onChange={() => toggleMilestone(goal.id, m)}
+                          className="h-5 w-5 accent-[#111111]"
+                        />
+                        <span
+                          className={
+                            m.is_completed
+                              ? "line-through text-[var(--text-muted)]"
+                              : ""
+                          }
+                        >
+                          {m.title}
+                        </span>
+                      </label>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => deleteMilestone(goal.id, m.id)}
                       >
-                        {m.title}
-                      </span>
-                    </label>
+                        Delete
+                      </Button>
+                    </div>
                   ))}
                   <div className="flex flex-col sm:flex-row gap-2">
                     <Input

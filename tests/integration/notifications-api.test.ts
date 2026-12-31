@@ -20,9 +20,21 @@ vi.mock("@/services/auth/session", () => ({
 }));
 
 const mockSendNotification = vi.hoisted(() => vi.fn());
-vi.mock("web-push", () => ({
-  sendNotification: mockSendNotification,
-}));
+
+import { setPushTransportForTest } from "@/modules/notifications/push";
+
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:dns/promises")>();
+  return {
+    ...actual,
+    lookup: vi.fn(async (hostname: string) => {
+      if (hostname === "fcm.googleapis.com") {
+        return [{ address: "142.250.190.46", family: 4 }];
+      }
+      return actual.lookup(hostname, { all: true });
+    }),
+  };
+});
 
 import { POST as cronDispatchRoute } from "@/app/api/cron/notifications/route";
 import { GET as getInboxRoute } from "@/app/api/notifications/route";
@@ -75,6 +87,7 @@ describe("Notifications, Push Subscriptions, Test Push & Cron API integration", 
     clearRateLimitBuckets();
     mockGetAuth.mockReset();
     mockSendNotification.mockReset();
+    setPushTransportForTest(mockSendNotification);
     vi.stubEnv("CRON_SECRET", "test-cron-secret");
   });
 

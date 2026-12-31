@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useTransition } from "react";
+import { useActionState, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { signOut as firebaseSignOut } from "firebase/auth";
 import { NeoAvatar } from "@/components/ui/neo-artwork";
@@ -11,16 +11,31 @@ import {
   Label,
   StatusBanner,
 } from "@/components/ui/primitives";
+import { apiMutate } from "@/lib/client/api";
 import { getFirebaseClientAuth } from "@/lib/firebase/client";
 import { clearOfflineWorkspaceData } from "@/lib/offline/sync-engine";
 import {
   clearAllUserDataAction,
-  deleteAccountAction,
   signOutAction,
   type ActionState,
 } from "@/services/auth/actions";
 
 const initialState: ActionState = { status: "idle" };
+
+async function safeClearAllUserDataAction(
+  prevState: ActionState,
+  formData: FormData
+): Promise<ActionState> {
+  try {
+    return await clearAllUserDataAction(prevState, formData);
+  } catch {
+    return {
+      status: "error",
+      message:
+        "Unable to clear saved data right now. Check your connection and retry.",
+    };
+  }
+}
 
 export function ProfileActionsClient({
   email,
@@ -36,13 +51,12 @@ export function ProfileActionsClient({
   const router = useRouter();
   const clearFormRef = useRef<HTMLFormElement>(null);
   const [clearState, clearFormAction, clearing] = useActionState(
-    clearAllUserDataAction,
+    safeClearAllUserDataAction,
     initialState
   );
-  const [deleteState, deleteFormAction, deleting] = useActionState(
-    deleteAccountAction,
-    initialState
-  );
+  const [deleteConfirm, setDeleteConfirm] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [deleteState, setDeleteState] = useState<ActionState>(initialState);
   const [signingOut, startSignOut] = useTransition();
 
   useEffect(() => {
@@ -53,8 +67,62 @@ export function ProfileActionsClient({
     });
   }, [clearState, router]);
 
+  async function handleDeleteAccount(e: React.FormEvent) {
+    e.preventDefault();
+    if (deleting) return;
+    setDeleteState(initialState);
+    if (deleteConfirm.trim() !== "DELETE") {
+      setDeleteState({
+        status: "error",
+        message: 'Type "DELETE" exactly to confirm permanent account removal.',
+      });
+      return;
+    }
+
+    setDeleting(true);
+    try {
+      const res = await apiMutate<{ deleted?: boolean; message?: string }>(
+        "/api/auth/account",
+        {
+          method: "DELETE",
+          body: { confirmation: deleteConfirm.trim() },
+        }
+      );
+      if (!res.ok || !res.data?.deleted) {
+        setDeleteState({
+          status: "error",
+          message:
+            res.error ??
+            "Unable to delete your account right now. Check your connection and retry — no deletion has been confirmed.",
+        });
+        return;
+      }
+
+      // Server confirmed deletion; scrub browser caches cleanly before navigating home.
+      try {
+        await clearOfflineWorkspaceData();
+      } catch {
+        // Non-fatal browser cache cleanup failure
+      }
+      setDeleteState({
+        status: "success",
+        message: res.data.message ?? "Your account has been permanently deleted.",
+      });
+      window.location.assign("/");
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   function handleSignOut() {
     startSignOut(async () => {
+      // Always scrub local private browser caches and session markers first,
+      // even when offline or if remote sign-out fails (FIX-002 / FIX-026 / Mandatory D).
+      try {
+        await clearOfflineWorkspaceData();
+      } catch {
+        // Non-fatal; proceed to clear auth session
+      }
       try {
         const auth = getFirebaseClientAuth();
         if (auth) {
@@ -63,7 +131,26 @@ export function ProfileActionsClient({
       } catch {
         // Always proceed with server __session clearing even if client sign-out fails
       }
-      await signOutAction();
+      try {
+        await signOutAction();
+      } catch (err) {
+        // Re-throw Next.js redirect control flow errors
+        if (
+          err &&
+          typeof err === "object" &&
+          "digest" in err &&
+          String((err as { digest?: unknown }).digest).startsWith("NEXT_REDIRECT")
+        ) {
+          throw err;
+        }
+        try {
+          await fetch("/api/auth/session", { method: "DELETE" });
+        } catch {
+          // Offline fallback: local state is already scrubbed
+        }
+        router.replace("/login");
+        router.refresh();
+      }
     });
   }
 
@@ -164,9 +251,12 @@ export function ProfileActionsClient({
           Permanently removes your account and cascades deletion across all
           budgets, transactions, grocery lists, tasks, and encrypted AI keys.
         </p>
-        <form action={deleteFormAction} className="mt-4 max-w-sm space-y-3">
+        <form onSubmit={handleDeleteAccount} className="mt-4 max-w-sm space-y-3">
           {deleteState.status === "error" && deleteState.message ? (
             <StatusBanner tone="error" message={deleteState.message} />
+          ) : null}
+          {deleteState.status === "success" && deleteState.message ? (
+            <StatusBanner tone="success" message={deleteState.message} />
           ) : null}
           <div>
             <Label htmlFor="confirmation">Type DELETE to confirm</Label>
@@ -174,6 +264,8 @@ export function ProfileActionsClient({
               id="confirmation"
               name="confirmation"
               placeholder="DELETE"
+              value={deleteConfirm}
+              onChange={(e) => setDeleteConfirm(e.target.value)}
               required
             />
           </div>

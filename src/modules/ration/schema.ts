@@ -66,6 +66,7 @@ export const confirmPurchaseSchema = z.object({
     .array(
       z.object({
         item_id: z.string().uuid(),
+        quantity: z.number().positive().max(10000).optional(),
         actual_unit_price_minor: z.number().int().min(0).safe(),
         purchased: z.boolean(),
       })

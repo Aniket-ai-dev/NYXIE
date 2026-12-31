@@ -11,6 +11,10 @@ export const createHabitSchema = z.object({
   timezone: timezoneSchema.default("Asia/Kolkata"),
 });
 
+export const updateHabitSchema = createHabitSchema.partial().extend({
+  is_archived: z.boolean().optional(),
+});
+
 export const logHabitSchema = z.object({
   log_date_local: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   completed: z.boolean().default(true),

@@ -10,6 +10,7 @@ import {
   Select,
   StatusBanner,
 } from "@/components/ui/primitives";
+import { apiMutate } from "@/lib/client/api";
 import type { FoodItemRow, MealSlot } from "@/modules/nutrition/types";
 
 export function FoodLogClient({ foods }: { foods: FoodItemRow[] }) {
@@ -46,35 +47,34 @@ export function FoodLogClient({ foods }: { foods: FoodItemRow[] }) {
     try {
       let foodItemId = selectedFoodId || null;
       if (saveToCatalogue && !foodItemId) {
-        const fRes = await fetch("/api/nutrition/foods", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Idempotency-Key": crypto.randomUUID(),
-          },
-          body: JSON.stringify({
-            name: foodName,
-            serving_size: 1,
-            serving_unit: "serving",
-            calories: Number(calories) || 0,
-            protein_g: Number(protein) || 0,
-            carbs_g: Number(carbs) || 0,
-            fat_g: Number(fat) || 0,
-            is_estimated: isEstimated,
-            source_note: isEstimated ? "User estimate" : "Label verified",
-          }),
-        });
-        const fJson = (await fRes.json()) as { food?: FoodItemRow };
-        foodItemId = fJson.food?.id ?? null;
+        const fRes = await apiMutate<{ food?: FoodItemRow }>(
+          "/api/nutrition/foods",
+          {
+            method: "POST",
+            headers: { "Idempotency-Key": crypto.randomUUID() },
+            body: {
+              name: foodName,
+              serving_size: 1,
+              serving_unit: "serving",
+              calories: Number(calories) || 0,
+              protein_g: Number(protein) || 0,
+              carbs_g: Number(carbs) || 0,
+              fat_g: Number(fat) || 0,
+              is_estimated: isEstimated,
+              source_note: isEstimated ? "User estimate" : "Label verified",
+            },
+          }
+        );
+        if (!fRes.ok) {
+          throw new Error(fRes.error ?? "Failed to save custom food.");
+        }
+        foodItemId = fRes.data?.food?.id ?? null;
       }
 
-      const res = await fetch("/api/nutrition/entries", {
+      const res = await apiMutate("/api/nutrition/entries", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": crypto.randomUUID(),
-        },
-        body: JSON.stringify({
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: {
           food_item_id: foodItemId,
           food_name: foodName,
           meal_slot: mealSlot,
@@ -84,9 +84,9 @@ export function FoodLogClient({ foods }: { foods: FoodItemRow[] }) {
           carbs_g: Number(carbs) || 0,
           fat_g: Number(fat) || 0,
           is_estimated: isEstimated,
-        }),
+        },
       });
-      if (!res.ok) throw new Error("Failed to log meal.");
+      if (!res.ok) throw new Error(res.error ?? "Failed to log meal.");
       router.push("/nutrition");
       router.refresh();
     } catch (err) {

@@ -1,15 +1,16 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { recordAuditLog } from "@/lib/security/audit";
-import { PROVIDER_MODEL_CATALOG } from "@/modules/ai/providers";
+import { checkRateLimitAsync } from "@/lib/security/rate-limit";
+import { PROVIDER_MODEL_CATALOG } from "@/modules/ai/catalog";
 import {
   getAiPreferences,
   removeAiConnection,
   saveAiPreferences,
   saveEncryptedAiConnection,
 } from "@/modules/ai/service";
-import type { AiProviderName } from "@/modules/ai/types";
 import type { ActionState } from "@/services/auth/actions";
 import { requireAuthenticatedUser } from "@/services/auth/session";
 
@@ -20,12 +21,39 @@ const saveConnectionSchema = z.object({
   apiKey: z.string().trim().min(10, "API key looks too short.").max(400),
 });
 
+const saveAiPreferencesSchema = z.object({
+  preferred_provider: z.enum(["openai", "google", "anthropic"]),
+  preferred_model_id: z.string().trim().min(2).max(80),
+  ai_enabled: z.boolean(),
+  allow_insights_on_dashboard: z.boolean(),
+  auto_apply_mutations: z.boolean(),
+});
+
 export async function saveAiConnectionAction(
   _prevState: ActionState,
   formData: FormData
 ): Promise<ActionState> {
   const user = await requireAuthenticatedUser();
-  const provider = String(formData.get("provider") ?? "google") as AiProviderName;
+  const rate = await checkRateLimitAsync(`ai:conn:${user.id}`, 15, 60_000);
+  if (rate.unavailable) {
+    return {
+      status: "error",
+      message: "Service temporarily unavailable. Please try again shortly.",
+    };
+  }
+  if (!rate.allowed) {
+    return {
+      status: "error",
+      message: "Too many key updates. Please wait a minute.",
+    };
+  }
+
+  const rawProvider = String(formData.get("provider") ?? "google");
+  const providerParse = z.enum(["openai", "google", "anthropic"]).safeParse(rawProvider);
+  if (!providerParse.success) {
+    return { status: "error", message: "Unsupported AI provider selected." };
+  }
+  const provider = providerParse.data;
   const customModelId = String(formData.get("customModelId") ?? "").trim();
   const selectedModelId = String(formData.get("modelId") ?? "").trim();
   const resolvedModelId =
@@ -59,6 +87,7 @@ export async function saveAiConnectionAction(
         auto_apply_mutations: prefs.auto_apply_mutations,
       });
     }
+    revalidatePath("/settings/ai");
     return {
       status: "success",
       message: `Saved encrypted ${safe.provider.toUpperCase()} key (••••${safe.key_last4}) with model ${safe.model_id}.`,
@@ -79,9 +108,28 @@ export async function saveAiPreferencesAction(
   formData: FormData
 ): Promise<ActionState> {
   const user = await requireAuthenticatedUser();
-  const provider = String(
-    formData.get("preferred_provider") ?? "google"
-  ) as AiProviderName;
+  const rate = await checkRateLimitAsync(`ai:prefs:${user.id}`, 20, 60_000);
+  if (rate.unavailable) {
+    return {
+      status: "error",
+      message: "Service temporarily unavailable. Please try again shortly.",
+    };
+  }
+  if (!rate.allowed) {
+    return {
+      status: "error",
+      message: "Too many preference updates. Please wait a minute.",
+    };
+  }
+
+  const rawProvider = String(formData.get("preferred_provider") ?? "google");
+  const providerParse = z
+    .enum(["openai", "google", "anthropic"])
+    .safeParse(rawProvider);
+  if (!providerParse.success) {
+    return { status: "error", message: "Unsupported AI provider selected." };
+  }
+  const provider = providerParse.data;
   const customPrefModel = String(
     formData.get("custom_preferred_model_id") ?? ""
   ).trim();
@@ -93,14 +141,22 @@ export async function saveAiPreferencesAction(
     customPrefModel ||
     PROVIDER_MODEL_CATALOG[provider].defaultModel;
 
-  await saveAiPreferences(user.id, {
-    ai_enabled: formData.get("ai_enabled") === "on",
+  const parsed = saveAiPreferencesSchema.safeParse({
     preferred_provider: provider,
     preferred_model_id: modelId,
+    ai_enabled: formData.get("ai_enabled") === "on",
     allow_insights_on_dashboard:
       formData.get("allow_insights_on_dashboard") === "on",
     auto_apply_mutations: formData.get("auto_apply_mutations") === "on",
   });
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: parsed.error.issues[0]?.message ?? "Invalid AI preferences.",
+    };
+  }
+
+  await saveAiPreferences(user.id, parsed.data);
 
   await recordAuditLog({
     userId: user.id,
@@ -108,6 +164,9 @@ export async function saveAiPreferencesAction(
     entityType: "ai_preferences",
     entityId: user.id,
   });
+
+  revalidatePath("/settings/ai");
+  revalidatePath("/assistant");
 
   return {
     status: "success",
@@ -119,7 +178,10 @@ export async function deleteAiConnectionAction(
   formData: FormData
 ): Promise<void> {
   const user = await requireAuthenticatedUser();
+  const rate = await checkRateLimitAsync(`ai:conn:del:${user.id}`, 20, 60_000);
+  if (rate.unavailable || !rate.allowed) return;
   const id = String(formData.get("connectionId") ?? "").trim();
   if (!id) return;
   await removeAiConnection(user.id, id);
+  revalidatePath("/settings/ai");
 }

@@ -225,7 +225,7 @@ export function SettingsFormClient({
           </div>
         </div>
 
-        <label className="flex items-center gap-2.5 text-sm font-semibold cursor-pointer">
+        <label className="inline-flex min-h-[44px] items-center gap-2.5 text-sm font-semibold cursor-pointer">
           <input
             type="checkbox"
             name="compactMode"
@@ -243,7 +243,7 @@ export function SettingsFormClient({
           {MODULE_LABELS.map((m) => (
             <label
               key={m.key}
-              className="flex items-center gap-3 rounded-xl border-2 border-[var(--border-subtle)] bg-[var(--bg-cream)] p-3 text-sm font-semibold cursor-pointer hover:border-[var(--border-ink)]"
+              className="flex min-h-[48px] items-center gap-3 rounded-xl border-2 border-[var(--border-subtle)] bg-[var(--bg-cream)] p-3 text-sm font-semibold cursor-pointer hover:border-[var(--border-ink)]"
             >
               <input
                 type="checkbox"

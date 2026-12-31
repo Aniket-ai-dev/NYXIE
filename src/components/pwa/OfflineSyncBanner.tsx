@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { RefreshCw, WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/primitives";
 import type { SyncQueueItem } from "@/lib/offline/db";
@@ -14,6 +15,7 @@ import {
   discardQueuedMutation,
   listQueuedMutations,
   replayOfflineQueue,
+  resumeAuthRequiredMutations,
 } from "@/lib/offline/sync-engine";
 
 function subscribeOnlineStatus(callback: () => void) {
@@ -33,7 +35,7 @@ function getOnlineServerSnapshot() {
   return true;
 }
 
-export function OfflineSyncBanner() {
+export function OfflineSyncBanner({ userId }: { userId?: string }) {
   const router = useRouter();
   const online = useSyncExternalStore(
     subscribeOnlineStatus,
@@ -46,17 +48,30 @@ export function OfflineSyncBanner() {
 
   const refreshQueue = useCallback(async () => {
     const items = await listQueuedMutations();
-    setQueue(items);
-  }, []);
+    setQueue(
+      items.filter(
+        (item) =>
+          !item.ownerUserId ||
+          !userId ||
+          item.ownerUserId === userId
+      )
+    );
+  }, [userId]);
 
   const runSync = useCallback(async () => {
     setSyncing(true);
     try {
-      const summary = await replayOfflineQueue();
+      const summary = await replayOfflineQueue({ activeUserId: userId });
       await refreshQueue();
-      if (summary.synced > 0) {
+      if (summary.authRequired > 0) {
+        setSyncMessage("Sign in required to sync offline items.");
+      } else if (summary.synced > 0) {
         setSyncMessage(`Synced ${summary.synced} offline item(s).`);
         router.refresh();
+      } else if (summary.quarantined > 0) {
+        setSyncMessage(
+          `${summary.quarantined} offline item(s) were quarantined because their owning account could not be verified.`
+        );
       } else if (summary.conflicts > 0) {
         setSyncMessage(
           `${summary.conflicts} offline item(s) could not sync and need review.`
@@ -65,7 +80,7 @@ export function OfflineSyncBanner() {
     } finally {
       setSyncing(false);
     }
-  }, [refreshQueue, router]);
+  }, [refreshQueue, router, userId]);
 
   useEffect(() => {
     if ("serviceWorker" in navigator) {
@@ -103,7 +118,16 @@ export function OfflineSyncBanner() {
 
     let cancelled = false;
     void listQueuedMutations().then((items) => {
-      if (!cancelled) setQueue(items);
+      if (!cancelled) {
+        setQueue(
+          items.filter(
+            (item) =>
+              !item.ownerUserId ||
+              !userId ||
+              item.ownerUserId === userId
+          )
+        );
+      }
     });
 
     const onOnline = () => {
@@ -121,7 +145,10 @@ export function OfflineSyncBanner() {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("lifeos:queue-updated", onQueueChanged);
     };
-  }, [refreshQueue, runSync]);
+  }, [refreshQueue, runSync, userId]);
+
+  const hasAuthRequired = queue.some((item) => item.status === "auth_required");
+  const hasQuarantined = queue.some((item) => item.status === "quarantined");
 
   if (online && queue.length === 0 && !syncMessage) {
     return null;
@@ -142,12 +169,41 @@ export function OfflineSyncBanner() {
           <span className="font-bold">
             {!online
               ? "Offline mode — drafts save locally in IndexedDB"
-              : syncMessage ?? `${queue.length} queued offline change(s)`}
+              : hasAuthRequired
+                ? "Sign in required to sync offline items."
+                : syncMessage ??
+                  (hasQuarantined
+                    ? `${queue.length} offline item(s) need ownership review`
+                    : `${queue.length} queued offline change(s)`)}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          {online && queue.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {online && hasAuthRequired ? (
+            <>
+              <Link
+                href="/login"
+                className="inline-flex min-h-[36px] items-center rounded-xl border-2 border-[#111111] bg-[#FFFDF7] px-3 text-xs font-extrabold text-[#111111] shadow-[2px_2px_0_#111111] hover:bg-[#FFDB58]"
+              >
+                Sign in
+              </Link>
+              {userId ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="primary"
+                  disabled={syncing}
+                  onClick={async () => {
+                    await resumeAuthRequiredMutations(userId);
+                    await runSync();
+                  }}
+                >
+                  {syncing ? "Syncing..." : "Resume sync"}
+                </Button>
+              ) : null}
+            </>
+          ) : null}
+          {online && !hasAuthRequired && queue.some((i) => i.status === "pending") ? (
             <Button
               type="button"
               size="sm"

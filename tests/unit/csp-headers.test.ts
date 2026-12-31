@@ -1,6 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
-import nextConfig from "../../next.config";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 function parseCsp(headerValue: string): Record<string, string[]> {
   const directives: Record<string, string[]> = {};
@@ -13,11 +12,18 @@ function parseCsp(headerValue: string): Record<string, string[]> {
   return directives;
 }
 
-describe("next.config.ts Content-Security-Policy headers", () => {
-  it("allows Vercel Live / Toolbar origins alongside Firebase and strict defaults", async () => {
-    const headerRules = await nextConfig.headers?.();
-    expect(headerRules).toBeDefined();
+describe("next.config.ts security headers and environment-gated CSP", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
 
+  it("removes unsafe-inline from script-src and omits Vercel Toolbar/Pusher origins in production", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.resetModules();
+    const { default: nextConfig } = await import("../../next.config");
+    const headerRules = await nextConfig.headers?.();
     const catchAllRule = headerRules?.find((rule) => rule.source === "/(.*)");
     expect(catchAllRule).toBeDefined();
 
@@ -25,21 +31,39 @@ describe("next.config.ts Content-Security-Policy headers", () => {
       (header) => header.key === "Content-Security-Policy"
     );
     expect(cspEntry).toBeDefined();
+    const csp = parseCsp(cspEntry!.value);
 
+    expect(csp["script-src"]).not.toContain("'unsafe-inline'");
+    expect(csp["script-src"]).not.toContain("https://vercel.live");
+    expect(csp["connect-src"]).not.toContain("https://*.pusher.com");
+    expect(csp["frame-src"]).not.toContain("https://vercel.live");
+    expect(csp["script-src"]).toContain("https://apis.google.com");
+    expect(csp["script-src"]).toContain("https://www.gstatic.com");
+    expect(csp["object-src"]).toEqual(["'none'"]);
+    expect(csp["frame-ancestors"]).toEqual(["'none'"]);
+    expect(csp["base-uri"]).toEqual(["'self'"]);
+    expect(csp["form-action"]).toEqual(["'self'"]);
+
+    const hsts = catchAllRule?.headers.find(
+      (header) => header.key === "Strict-Transport-Security"
+    );
+    expect(hsts?.value).toContain("max-age=");
+    expect(hsts?.value).not.toContain("preload");
+  });
+
+  it("gates Vercel Live / Pusher origins to non-production preview environments", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("VERCEL_ENV", "preview");
+    vi.resetModules();
+    const { default: nextConfig } = await import("../../next.config");
+    const headerRules = await nextConfig.headers?.();
+    const catchAllRule = headerRules?.find((rule) => rule.source === "/(.*)");
+    const cspEntry = catchAllRule?.headers.find(
+      (header) => header.key === "Content-Security-Policy"
+    );
     const csp = parseCsp(cspEntry!.value);
 
     expect(csp["script-src"]).toContain("https://vercel.live");
-    expect(csp["script-src"]).toContain("https://apis.google.com");
-    expect(csp["script-src"]).toContain("https://www.gstatic.com");
-    expect(csp["script-src"]).toContain("https://www.googletagmanager.com");
-
-    expect(csp["style-src"]).toContain("https://vercel.live");
-    expect(csp["img-src"]).toEqual(
-      expect.arrayContaining(["https://vercel.live", "https://vercel.com"])
-    );
-    expect(csp["font-src"]).toEqual(
-      expect.arrayContaining(["https://vercel.live", "https://assets.vercel.com"])
-    );
     expect(csp["connect-src"]).toEqual(
       expect.arrayContaining([
         "https://vercel.live",
@@ -47,10 +71,6 @@ describe("next.config.ts Content-Security-Policy headers", () => {
         "wss://*.pusher.com",
       ])
     );
-    expect(csp["frame-src"]).toContain("https://vercel.live");
-
-    expect(csp["frame-ancestors"]).toEqual(["'none'"]);
-    expect(csp["base-uri"]).toEqual(["'self'"]);
-    expect(csp["form-action"]).toEqual(["'self'"]);
+    expect(csp["script-src"]).not.toContain("'unsafe-inline'");
   });
 });

@@ -10,6 +10,36 @@ export interface CurrencyDescriptor {
   minorDigits: number;
 }
 
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  "BIF",
+  "CLP",
+  "DJF",
+  "GNF",
+  "ISK",
+  "JPY",
+  "KMF",
+  "KRW",
+  "MGA",
+  "PYG",
+  "RWF",
+  "UGX",
+  "VND",
+  "VUV",
+  "XAF",
+  "XOF",
+  "XPF",
+]);
+
+const THREE_DECIMAL_CURRENCIES = new Set([
+  "BHD",
+  "IQD",
+  "JOD",
+  "KWD",
+  "LYD",
+  "OMR",
+  "TND",
+]);
+
 export const SUPPORTED_CURRENCIES: Record<string, CurrencyDescriptor> = {
   INR: { code: "INR", symbol: "₹", locale: "en-IN", minorDigits: 2 },
   USD: { code: "USD", symbol: "$", locale: "en-US", minorDigits: 2 },
@@ -17,18 +47,66 @@ export const SUPPORTED_CURRENCIES: Record<string, CurrencyDescriptor> = {
   GBP: { code: "GBP", symbol: "£", locale: "en-GB", minorDigits: 2 },
   AED: { code: "AED", symbol: "AED", locale: "en-AE", minorDigits: 2 },
   SGD: { code: "SGD", symbol: "S$", locale: "en-SG", minorDigits: 2 },
+  JPY: { code: "JPY", symbol: "¥", locale: "ja-JP", minorDigits: 0 },
+  KRW: { code: "KRW", symbol: "₩", locale: "ko-KR", minorDigits: 0 },
+  VND: { code: "VND", symbol: "₫", locale: "vi-VN", minorDigits: 0 },
+  KWD: { code: "KWD", symbol: "KD", locale: "en-KW", minorDigits: 3 },
+  BHD: { code: "BHD", symbol: "BD", locale: "en-BH", minorDigits: 3 },
+  OMR: { code: "OMR", symbol: "OMR", locale: "en-OM", minorDigits: 3 },
 };
 
-export function getCurrencyDescriptor(code: string): CurrencyDescriptor {
-  const upper = code.toUpperCase();
-  return (
-    SUPPORTED_CURRENCIES[upper] ?? {
-      code: upper,
-      symbol: upper,
-      locale: "en-US",
-      minorDigits: 2,
+export function getCurrencyMinorDigits(code: string): number {
+  const upper = code.trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(upper)) {
+    throw new Error(`Invalid ISO 4217 currency code: "${code}"`);
+  }
+  const known = SUPPORTED_CURRENCIES[upper];
+  if (known) return known.minorDigits;
+  if (ZERO_DECIMAL_CURRENCIES.has(upper)) return 0;
+  if (THREE_DECIMAL_CURRENCIES.has(upper)) return 3;
+  if (
+    typeof Intl !== "undefined" &&
+    typeof Intl.supportedValuesOf === "function"
+  ) {
+    const supported = new Set(Intl.supportedValuesOf("currency"));
+    if (!supported.has(upper)) {
+      throw new Error(`Unsupported currency code: "${code}"`);
     }
-  );
+  }
+  try {
+    const digits = new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: upper,
+    }).resolvedOptions().maximumFractionDigits;
+    if (typeof digits === "number" && digits >= 0 && digits <= 3) {
+      return digits;
+    }
+  } catch {
+    throw new Error(`Unsupported currency code: "${code}"`);
+  }
+  throw new Error(`Unsupported currency minor digits for "${code}"`);
+}
+
+export function isSupportedCurrencyCode(code: string): boolean {
+  try {
+    getCurrencyMinorDigits(code);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getCurrencyDescriptor(code: string): CurrencyDescriptor {
+  const upper = code.trim().toUpperCase();
+  const known = SUPPORTED_CURRENCIES[upper];
+  if (known) return known;
+  const minorDigits = getCurrencyMinorDigits(upper);
+  return {
+    code: upper,
+    symbol: upper,
+    locale: "en-US",
+    minorDigits,
+  };
 }
 
 export function assertSafeMinorUnits(value: number, label = "amount"): number {
@@ -57,6 +135,7 @@ export function sumMinor(values: readonly number[]): number {
 /**
  * Parses a decimal string like "450.50" or "5,000" into integer minor units
  * using pure integer string parsing (never float multiplication).
+ * Supports 0-, 2-, and 3-decimal ISO 4217 currencies (FIX-012).
  */
 export function parseMajorToMinor(
   input: string | number,
@@ -81,8 +160,11 @@ export function parseMajorToMinor(
 
   const multiplier = 10 ** minorDigits;
   const majorInt = Number.parseInt(wholePart, 10);
-  const paddedFrac = fracPart.padEnd(minorDigits, "0");
-  const minorInt = Number.parseInt(paddedFrac || "0", 10);
+  const paddedFrac = minorDigits > 0 ? fracPart.padEnd(minorDigits, "0") : "0";
+  const minorInt = minorDigits > 0 ? Number.parseInt(paddedFrac, 10) : 0;
+  if (!Number.isSafeInteger(majorInt)) {
+    throw new Error("Monetary input exceeds safe integer range.");
+  }
   const total = majorInt * multiplier + minorInt;
 
   const signed = isNegative ? -total : total;
@@ -116,7 +198,10 @@ export function formatMinorCurrency(
       ? `${descriptor.symbol} `
       : descriptor.symbol;
 
-  if (options?.omitZeroDecimals && remainder === 0) {
+  if (
+    descriptor.minorDigits === 0 ||
+    (options?.omitZeroDecimals && remainder === 0)
+  ) {
     return `${prefix}${symbolPrefix}${formattedMajor}`;
   }
 
@@ -127,6 +212,7 @@ export function formatMinorCurrency(
 export function minorToDecimalInput(minorAmount: number, currency = "INR"): string {
   const safe = assertSafeMinorUnits(minorAmount);
   const { minorDigits } = getCurrencyDescriptor(currency);
+  if (minorDigits === 0) return String(safe);
   const multiplier = 10 ** minorDigits;
   const isNegative = safe < 0;
   const abs = Math.abs(safe);

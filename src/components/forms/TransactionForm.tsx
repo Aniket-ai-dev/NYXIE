@@ -5,6 +5,9 @@ import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
+
+// Disable Zod v4 JIT Function("") probe so strict nonce CSP triggers zero console errors in Firefox.
+z.config({ jitless: true });
 import {
   Button,
   EditorialCard,
@@ -14,26 +17,74 @@ import {
   StatusBanner,
   Textarea,
 } from "@/components/ui/primitives";
-import { minorToDecimalInput, parseMajorToMinor } from "@/lib/money";
+import {
+  getCurrencyMinorDigits,
+  minorToDecimalInput,
+  parseMajorToMinor,
+} from "@/lib/money";
 import { mutateWithOfflineFallback } from "@/lib/offline/sync-engine";
 import type { BudgetRow, TransactionRow, WalletRow } from "@/modules/finance/types";
 
-const formSchema = z.object({
-  type: z.enum(["income", "expense", "transfer"]),
-  status: z.enum(["planned", "reserved", "actual", "cancelled"]),
-  amountMajor: z
-    .string()
-    .trim()
-    .regex(/^\d+(\.\d{1,2})?$/, "Enter a valid non-negative amount (max 2 decimals)."),
-  currency: z.string().length(3),
-  merchant_or_title: z.string().trim().min(1, "Title or merchant is required.").max(140),
-  category_name: z.string().trim().min(1, "Category is required.").max(60),
-  payment_method: z.string().trim().min(1).max(40),
-  wallet_id: z.string(),
-  budget_id: z.string(),
-  occurred_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  notes: z.string().max(1000),
-});
+const formSchema = z
+  .object({
+    type: z.enum(["income", "expense", "transfer"]),
+    status: z.enum(["planned", "reserved", "actual", "cancelled"]),
+    amountMajor: z
+      .string()
+      .trim()
+      .regex(/^\d+(\.\d{1,3})?$/, "Enter a valid non-negative amount."),
+    currency: z.string().length(3),
+    merchant_or_title: z
+      .string()
+      .trim()
+      .min(1, "Title or merchant is required.")
+      .max(140),
+    category_name: z.string().trim().min(1, "Category is required.").max(60),
+    payment_method: z.string().trim().min(1).max(40),
+    wallet_id: z.string(),
+    destination_wallet_id: z.string(),
+    budget_id: z.string(),
+    occurred_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    notes: z.string().max(1000),
+  })
+  .superRefine((val, ctx) => {
+    const digits = getCurrencyMinorDigits(val.currency);
+    const parts = val.amountMajor.split(".");
+    if (parts[1] && parts[1].length > digits) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["amountMajor"],
+        message: `${val.currency} allows at most ${digits} decimal place(s).`,
+      });
+    }
+    if (val.type === "transfer") {
+      if (!val.wallet_id) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["wallet_id"],
+          message: "Select a source wallet.",
+        });
+      }
+      if (!val.destination_wallet_id) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["destination_wallet_id"],
+          message: "Select a destination wallet.",
+        });
+      }
+      if (
+        val.wallet_id &&
+        val.destination_wallet_id &&
+        val.wallet_id === val.destination_wallet_id
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["destination_wallet_id"],
+          message: "Destination wallet must differ from source wallet.",
+        });
+      }
+    }
+  });
 
 type FormValues = z.infer<typeof formSchema>;
 
@@ -59,6 +110,7 @@ export function TransactionForm({
   const {
     register,
     handleSubmit,
+    watch,
     formState: { errors, isSubmitting },
   } = useForm<FormValues>({
     resolver: zodResolver(formSchema),
@@ -73,6 +125,8 @@ export function TransactionForm({
       category_name: existing?.category_name ?? "Groceries",
       payment_method: existing?.payment_method ?? "upi",
       wallet_id: existing?.wallet_id ?? wallets[0]?.id ?? "",
+      destination_wallet_id:
+        existing?.destination_wallet_id ?? wallets[1]?.id ?? "",
       budget_id: existing?.budget_id ?? budgets[0]?.id ?? "",
       occurred_date: (existing?.occurred_at ?? new Date().toISOString()).slice(
         0,
@@ -81,6 +135,8 @@ export function TransactionForm({
       notes: existing?.notes ?? "",
     },
   });
+
+  const watchedType = watch("type");
 
   async function handleReceiptChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -123,6 +179,10 @@ export function TransactionForm({
         category_name: values.category_name,
         payment_method: values.payment_method,
         wallet_id: values.wallet_id || null,
+        destination_wallet_id:
+          values.type === "transfer"
+            ? values.destination_wallet_id || null
+            : null,
         budget_id: values.budget_id || null,
         occurred_at: occurredAtIso,
         notes: values.notes,
@@ -225,7 +285,9 @@ export function TransactionForm({
             />
           </div>
           <div>
-            <Label htmlFor="wallet_id">Wallet / Account</Label>
+            <Label htmlFor="wallet_id">
+              {watchedType === "transfer" ? "Source Wallet" : "Wallet / Account"}
+            </Label>
             <Select id="wallet_id" {...register("wallet_id")}>
               <option value="">No wallet selected</option>
               {wallets.map((w) => (
@@ -234,7 +296,33 @@ export function TransactionForm({
                 </option>
               ))}
             </Select>
+            {errors.wallet_id ? (
+              <p className="mt-1 text-xs text-red-700">
+                {errors.wallet_id.message}
+              </p>
+            ) : null}
           </div>
+          {watchedType === "transfer" ? (
+            <div>
+              <Label htmlFor="destination_wallet_id">Destination Wallet</Label>
+              <Select
+                id="destination_wallet_id"
+                {...register("destination_wallet_id")}
+              >
+                <option value="">Select destination wallet</option>
+                {wallets.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name} ({w.type.toUpperCase()})
+                  </option>
+                ))}
+              </Select>
+              {errors.destination_wallet_id ? (
+                <p className="mt-1 text-xs text-red-700">
+                  {errors.destination_wallet_id.message}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           <div>
             <Label htmlFor="budget_id">Budget</Label>
             <Select id="budget_id" {...register("budget_id")}>
@@ -277,7 +365,14 @@ export function TransactionForm({
             </p>
           ) : receiptPath ? (
             <p className="mt-1 text-xs text-emerald-700">
-              Attached: {receiptPath.split("/").pop()}
+              Attached:{" "}
+              <a
+                href={`/api/finance/${receiptPath}`}
+                className="underline font-semibold"
+                download
+              >
+                {receiptPath.split("/").pop()}
+              </a>
             </p>
           ) : null}
         </div>
