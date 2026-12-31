@@ -1,10 +1,14 @@
 // First-party Service Worker for NYXIE (Turbopack-compatible)
-const CACHE_NAME = "nyxie-shell-v2";
+const CACHE_NAME = "nyxie-shell-v3";
 const SHELL_URLS = [
   "/offline",
   "/manifest.json",
+  "/favicon.ico",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
+  "/icons/icon-maskable-192.png",
+  "/icons/icon-maskable-512.png",
+  "/icons/apple-touch-icon.png",
 ];
 
 function isDevLocalhost(url) {

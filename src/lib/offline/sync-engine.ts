@@ -265,8 +265,12 @@ export async function clearOfflineWorkspaceData(): Promise<void> {
         const shellKeep = new Set([
           "/offline",
           "/manifest.json",
+          "/favicon.ico",
           "/icons/icon-192.png",
           "/icons/icon-512.png",
+          "/icons/icon-maskable-192.png",
+          "/icons/icon-maskable-512.png",
+          "/icons/apple-touch-icon.png",
         ]);
         await Promise.all(
           cacheNames.map(async (cacheName) => {

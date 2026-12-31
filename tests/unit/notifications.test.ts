@@ -362,7 +362,7 @@ describe("Notifications scheduler, quiet hours, and deduplication", () => {
     const swPath = path.join(process.cwd(), "public", "sw.js");
     const source = fs.readFileSync(swPath, "utf8");
     expect(() => new Function(source)).not.toThrow();
-    expect(source).toContain('CACHE_NAME = "nyxie-shell-v2"');
+    expect(source).toContain('CACHE_NAME = "nyxie-shell-v3"');
     expect(source).toContain("event.data.text()");
     expect(source).toContain("renotify: true");
     expect(source).toContain("sanitizeTargetUrl");
