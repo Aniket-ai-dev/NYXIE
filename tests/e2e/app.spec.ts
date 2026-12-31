@@ -11,6 +11,11 @@ async function assertZeroOverflow(page: Page, routeLabel: string) {
   ).toBeLessThanOrEqual(result.innerWidth);
 }
 
+async function waitHydrated(page: Page) {
+  await page.waitForLoadState("load");
+  await page.waitForTimeout(400);
+}
+
 test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
   test("completes manual-first lifecycle across finance, ration, routines, lifestyle, offline sync, and all 28 screens", async ({
     page,
@@ -24,7 +29,10 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
         const text = msg.text();
         if (
           allowOfflineNetworkErrors &&
-          text.includes("net::ERR_INTERNET_DISCONNECTED")
+          (text.includes("net::ERR_INTERNET_DISCONNECTED") ||
+            text.includes("WebKit encountered an internal error") ||
+            text.includes("A ServiceWorker intercepted the request and encountered an unexpected error") ||
+            text.includes("Failed to load resource"))
         ) {
           return;
         }
@@ -133,6 +141,7 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
       .first()
       .click();
     await page.goto("/dashboard");
+    await waitHydrated(page);
     await expect(page.getByText("Welcome to NYXIE")).not.toBeVisible();
 
     // Verify manual replay via Interactive Guide
@@ -143,6 +152,7 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
 
     // 4. Finance: Create Wallet (₹5,000), Budget (₹5,000), Actual Expense (₹450) -> ₹4,550 remaining
     await page.goto("/finance");
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/finance");
     await page.fill("#wallet-name", "Primary UPI");
     await page.fill("#wallet-opening", "5000");
@@ -150,6 +160,7 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
     await expect(page.getByText("Primary UPI")).toBeVisible();
 
     await page.goto("/finance/budgets");
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/finance/budgets");
     await page.fill("#budget-name", "December Household");
     await page.fill("#budget-limit", "5000");
@@ -157,6 +168,7 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
     await expect(page.getByText("December Household")).toBeVisible();
 
     await page.goto("/finance/transactions/new");
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/finance/transactions/new");
     await page.fill("#amountMajor", "450");
     await page.fill("#merchant_or_title", "Fresh Produce");
@@ -177,6 +189,7 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
 
     // 5. Ration: Product Catalogue -> Shopping List -> List Detail -> Purchase Confirmation
     await page.goto("/ration/products");
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/ration/products");
     await page.fill("#prod-name", "Basmati Rice");
     await page.fill("#prod-price", "140");
@@ -184,11 +197,13 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
     await expect(page.getByText("Basmati Rice")).toBeVisible();
 
     await page.goto("/ration/lists");
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/ration/lists");
     await page.fill("#list-title", "December Ration");
     await page.getByRole("button", { name: "Create List" }).click();
     await page.waitForURL("**/ration/lists/*");
     const listUrl = page.url();
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/ration/lists/[id]");
 
     await page.fill("#item-name", "Toor Dal");
@@ -197,6 +212,7 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
     await expect(page.getByText("Toor Dal")).toBeVisible();
 
     await page.goto(`${listUrl}/confirm`);
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/ration/lists/[id]/confirm");
     await page.getByRole("button", { name: /Confirm Purchase/i }).click();
     await page.waitForURL(listUrl);
@@ -207,9 +223,11 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
 
     // Verify shopping list deletion via UI
     await page.goto("/ration/lists");
+    await waitHydrated(page);
     await page.fill("#list-title", "Temp Grocery List");
     await page.getByRole("button", { name: "Create List" }).click();
     await page.waitForURL("**/ration/lists/*");
+    await waitHydrated(page);
     await page.getByRole("button", { name: "Delete Temp Grocery List" }).click();
     await page
       .getByRole("button", { name: "Confirm delete Temp Grocery List" })
@@ -219,12 +237,14 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
 
     // 6. Routines, Tasks, Calendar, Reminders, Notifications
     await page.goto("/routines");
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/routines");
     await page.fill("#routine-title", "Morning Focus");
     await page.getByRole("button", { name: "Create Routine" }).click();
     await expect(page.getByText("Morning Focus")).toBeVisible();
 
     await page.goto("/tasks");
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/tasks");
     await page.fill("#task-title", "Submit Electricity Meter");
     await page.getByRole("button", { name: "Add Task" }).click();
@@ -243,7 +263,8 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
     await expect(page.getByText(/Synced 1 offline item/i)).toBeVisible({
       timeout: 15000,
     });
-    await page.reload();
+    await page.waitForTimeout(800);
+    await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.getByText("Offline Drafted Errand")).toBeVisible();
 
     await page.goto("/calendar");
@@ -265,20 +286,29 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
     await assertZeroOverflow(page, "/nutrition/log");
 
     await page.goto("/habits");
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/habits");
     await page.fill("#habit-title", "Morning Walk");
     await page.getByRole("button", { name: "Create Habit" }).click();
     await expect(page.getByText("Morning Walk")).toBeVisible();
 
     await page.goto("/goals");
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/goals");
     await page.fill("#goal-title", "Emergency Reserve");
     await page.getByRole("button", { name: "Create Goal" }).click();
     await expect(page.getByText("Emergency Reserve")).toBeVisible();
 
     await page.goto("/assistant");
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/assistant");
     await expect(page.getByText(/Manual Mode Active/i)).toBeVisible();
+
+    // FIX-004: Fresh accounts default to Preview First; explicitly switch to Auto-Apply
+    await expect(
+      page.getByRole("button", { name: /Preview Actions/i })
+    ).toBeVisible();
+    await page.getByRole("button", { name: /Auto-Apply/i }).click();
 
     // Paragraph schedule auto-apply + cross-module creation + Undo All
     await page
@@ -311,7 +341,7 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
     await expect(
       page.locator('button[title="All Modules & Navigation"]')
     ).toHaveCount(0);
-    if (testInfo.project.name === "desktop-chromium") {
+    if (testInfo.project.name.startsWith("desktop-")) {
       await expect(
         page
           .getByLabel("Primary sidebar navigation")
@@ -325,6 +355,7 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
     await assertZeroOverflow(page, "/profile");
 
     await page.goto("/settings");
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/settings");
 
     // Verify full IANA timezone selector & Theme Mode live preview + persistence across reload
@@ -336,6 +367,7 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
     await expect(
       page.getByText(/Preferences and settings saved/i)
     ).toBeVisible({ timeout: 10000 });
+    await page.waitForTimeout(600);
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await expect(page.locator("#timezone")).toHaveValue("Asia/Tokyo");
@@ -351,6 +383,7 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
     await expect(
       page.getByText(/Preferences and settings saved/i)
     ).toBeVisible({ timeout: 10000 });
+    await page.waitForTimeout(600);
     await page.goto("/dashboard");
     await expect(page.locator("html")).toHaveAttribute(
       "data-theme",
@@ -361,18 +394,21 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
 
     // Restore light theme before completing remaining flows
     await page.goto("/settings");
+    await waitHydrated(page);
     await page.locator("#themeMode").selectOption("light");
     await page.getByRole("button", { name: "Save Settings" }).click();
     await expect(
       page.getByText(/Preferences and settings saved/i)
     ).toBeVisible({ timeout: 10000 });
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await page.waitForTimeout(500);
 
     await page.goto("/update-password");
     await assertZeroOverflow(page, "/update-password");
 
     // 8. Clear All Saved Data from Profile while preserving login session
     await page.goto("/profile");
+    await waitHydrated(page);
     await assertZeroOverflow(page, "/profile (before clear)");
 
     await page.fill("#clear-confirmation", "NOPE");
@@ -384,6 +420,7 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
     await expect(
       page.getByText(/All saved workspace data, history, audit logs/i)
     ).toBeVisible({ timeout: 10000 });
+    await page.waitForTimeout(600);
     await assertZeroOverflow(page, "/profile (after clear)");
 
     // Confirm user remains authenticated and previously saved items are gone

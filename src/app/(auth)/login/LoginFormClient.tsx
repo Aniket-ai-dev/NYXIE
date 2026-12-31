@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState } from "react";
+import { useActionState, useEffect } from "react";
 import { GoogleSignInButton } from "@/components/auth/GoogleSignInButton";
 import { Button, Input, Label, StatusBanner } from "@/components/ui/primitives";
 import { signInAction, type ActionState } from "@/services/auth/actions";
@@ -10,10 +10,18 @@ const initialState: ActionState = { status: "idle" };
 
 export function LoginFormClient({
   googleSignInEnabled,
+  sessionExpired = false,
 }: {
   googleSignInEnabled: boolean;
+  sessionExpired?: boolean;
 }) {
   const [state, formAction, pending] = useActionState(signInAction, initialState);
+
+  useEffect(() => {
+    if (!sessionExpired) return;
+    // Clear any stale/expired/revoked session cookie cleanly on the browser.
+    void fetch("/api/auth/session", { method: "DELETE" }).catch(() => {});
+  }, [sessionExpired]);
 
   return (
     <div>
@@ -23,6 +31,12 @@ export function LoginFormClient({
       </p>
 
       <form action={formAction} className="mt-6 space-y-4">
+        {sessionExpired && state.status === "idle" ? (
+          <StatusBanner
+            tone="info"
+            message="Your previous session expired or was revoked. Please sign in again."
+          />
+        ) : null}
         {state.status === "error" && state.message ? (
           <StatusBanner tone="error" message={state.message} />
         ) : null}

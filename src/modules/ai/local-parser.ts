@@ -401,7 +401,7 @@ export function splitScheduleClauses(paragraph: string): string[] {
 
   const clauses: string[] = [];
   const clauseBoundaryRegex =
-    /(?:,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+then\s+|\s+then\s+)(?=(?:i\s+|wake\s+|sleep\s+|bedtime|remind\s+|alert\s+|alarm\s+|buy\s+|shop|grocery|groceries|ration|breakfast|lunch|dinner|snack|eat\s+|ate\s+|meal|calorie|task:|todo:|habit:|goal:|budget|wallet|spent\s+|paid\s+|received\s+|earned\s+|complete\s+|mark\s+|log\s+|meditate|gym|workout|work\s+|study|read\s+|dentist|doctor|meeting|call\s+))/i;
+    /(?:,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+then\s+|\s+then\s+)(?=(?:i\s+|wake\s+|sleep\s+|bedtime|remind\s+|alert\s+|alarm\s+|buy\s+|shop|grocery|groceries|ration|breakfast|lunch|dinner|snack|eat\s+|ate\s+|meal|calorie|task:|todo:|habit:|goal:|budget|wallet|spent\s+|spend\s+|paid\s+|received\s+|earned\s+|complete\s+|mark\s+|log\s+|meditate|gym|workout|work\s+|study|read\s+|dentist|doctor|meeting|call\s+))/i;
 
   for (const chunk of primaryChunks) {
     const subParts = chunk
@@ -742,6 +742,7 @@ export async function parseParagraphWithLocalEngine(
 
     // 6. Ration / Groceries / Shopping Lists
     if (
+      !/\b(spent|spend|paid|cost|expense)\b/i.test(clause) &&
       /\b(buy|grocery\s+list|groceries|shopping\s+list|ration(?:\s+list)?)\b/i.test(
         clause
       )
@@ -855,24 +856,25 @@ export async function parseParagraphWithLocalEngine(
     }
 
     if (
-      /\b(spent|paid|bought|expense|cost|received|earned|income|salary)\b/i.test(
+      /\b(spent|spend|paid|bought|expense|cost|received|earned|income|salary)\b/i.test(
         clause
       )
     ) {
       const money = extractMoneyAmount(clause, ctx.currency);
       if (money && money.amountMinor > 0) {
         const isIncome = /\b(received|earned|income|salary)\b/i.test(lower);
+        const isPlannedFuture = /\bspend\b/i.test(lower) && !/\bspent\b/i.test(lower);
         const title =
           normalizeTitle(
             finClean
               .replace(money.matchedText, "")
-              .replace(/\b(?:i\s+|spent|paid|bought|received|earned|for|on)\b/gi, " ")
+              .replace(/\b(?:i\s+|spent|spend|paid|bought|received|earned|for|on)\b/gi, " ")
           ) || (isIncome ? "Income" : "Expense");
         await queueTool("create_transaction", {
           merchant_or_title: title,
           amount_minor: money.amountMinor,
           type: isIncome ? "income" : "expense",
-          status: "actual",
+          status: isPlannedFuture ? "planned" : "actual",
           category_name: isIncome ? "Income" : "General",
           payment_method: "upi",
           currency: money.currency,

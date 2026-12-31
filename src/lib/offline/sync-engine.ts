@@ -1,5 +1,8 @@
 import { getOfflineDb, type SyncQueueItem } from "./db";
 
+export const OFFLINE_MAX_RETRIES = 5;
+const BASE_BACKOFF_MS = 2_000;
+
 export interface SyncStoreAdapter {
   listAll(): Promise<SyncQueueItem[]>;
   add(item: Omit<SyncQueueItem, "id">): Promise<number>;
@@ -37,6 +40,7 @@ export interface OfflineMutationRequest {
   entityType: SyncQueueItem["entityType"];
   title: string;
   idempotencyKey?: string;
+  ownerUserId?: string;
 }
 
 export interface OfflineMutationResult {
@@ -47,10 +51,17 @@ export interface OfflineMutationResult {
   error?: string;
 }
 
+function getActiveBrowserUserId(): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as unknown as { __nyxieActiveUserId?: string })
+    .__nyxieActiveUserId;
+}
+
 export async function enqueueOfflineMutation(
   req: OfflineMutationRequest,
   store: SyncStoreAdapter = dexieAdapter
 ): Promise<SyncQueueItem> {
+  const ownerUserId = req.ownerUserId ?? getActiveBrowserUserId();
   const item: Omit<SyncQueueItem, "id"> = {
     idempotencyKey: req.idempotencyKey ?? crypto.randomUUID(),
     endpoint: req.endpoint,
@@ -58,9 +69,12 @@ export async function enqueueOfflineMutation(
     payload: req.payload,
     entityType: req.entityType,
     title: req.title,
-    status: "pending",
+    ownerUserId,
+    status: ownerUserId ? "pending" : "quarantined",
     retryCount: 0,
-    lastError: null,
+    lastError: ownerUserId
+      ? null
+      : "Cannot verify owning account for offline item.",
     createdAt: new Date().toISOString(),
   };
   const id = await store.add(item);
@@ -136,18 +150,25 @@ export interface ReplaySummary {
   synced: number;
   conflicts: number;
   failed: number;
+  authRequired: number;
+  quarantined: number;
 }
 
 let inFlightReplay: Promise<ReplaySummary> | null = null;
 
 /**
- * Replays queued operations in FIFO order against /api/* using each item's
- * Idempotency-Key header. 2xx removes item; 409/422 marks conflict/failed
- * for explicit user review; network/5xx increments retryCount.
+ * Replays queued operations bound to `activeUserId` in FIFO order (FIX-015).
+ * - Legacy or owner-less items are quarantined rather than guessed.
+ * - Items belonging to a different user are never replayed.
+ * - HTTP 401/403 pauses replay immediately with status `auth_required`.
+ * - Permanent 4xx (`400`/`404`/`409`/`422`/`429`) never loop forever.
+ * - Transient network / `5xx` errors apply bounded exponential backoff.
  */
 export async function replayOfflineQueue(options?: {
   fetchImpl?: typeof fetch;
   store?: SyncStoreAdapter;
+  activeUserId?: string;
+  nowMs?: number;
 }): Promise<ReplaySummary> {
   if (inFlightReplay && !options?.store && !options?.fetchImpl) {
     return inFlightReplay;
@@ -156,17 +177,47 @@ export async function replayOfflineQueue(options?: {
   const run = async (): Promise<ReplaySummary> => {
     const fetchFn = options?.fetchImpl ?? fetch;
     const store = options?.store ?? dexieAdapter;
+    const currentUserId = options?.activeUserId ?? getActiveBrowserUserId();
+    const nowMs = options?.nowMs ?? Date.now();
     const items = await store.listAll();
-    const candidates = items.filter(
-      (i) => i.status === "pending" || i.status === "syncing"
-    );
 
     let synced = 0;
     let conflicts = 0;
     let failed = 0;
+    let authRequired = 0;
+    let quarantined = 0;
+    let considered = 0;
 
-    for (const item of candidates) {
+    for (const item of items) {
       if (item.id === undefined) continue;
+      if (item.status !== "pending" && item.status !== "syncing") {
+        if (item.status === "auth_required") authRequired++;
+        if (item.status === "quarantined") quarantined++;
+        continue;
+      }
+
+      // Quarantine legacy v1 items that have no ownerUserId rather than guessing ownership.
+      if (!item.ownerUserId) {
+        await store.update(item.id, {
+          status: "quarantined",
+          lastError:
+            "Offline item has no owner identity and cannot be synced automatically.",
+        });
+        quarantined++;
+        continue;
+      }
+
+      // Strictly block replaying queued mutations when active user is unknown or mismatched.
+      if (!currentUserId || item.ownerUserId !== currentUserId) {
+        continue;
+      }
+
+      // Respect exponential backoff window for transient retries.
+      if (item.nextRetryAtMs && item.nextRetryAtMs > nowMs) {
+        continue;
+      }
+
+      considered++;
       await store.update(item.id, { status: "syncing" });
 
       try {
@@ -186,41 +237,86 @@ export async function replayOfflineQueue(options?: {
         }
 
         const json = (await res.json().catch(() => ({}))) as { error?: string };
-        if (
-          res.status === 409 ||
-          res.status === 422 ||
-          res.status === 400 ||
-          res.status === 404
-        ) {
+
+        // Pause immediately on auth/authorization failures (do NOT retry forever).
+        if (res.status === 401 || res.status === 403) {
           await store.update(item.id, {
-            status: res.status === 409 ? "conflict" : "failed",
-            lastError: json.error ?? `HTTP ${res.status}`,
+            status: "auth_required",
+            lastError: "Sign in required to sync offline items.",
+          });
+          authRequired++;
+          break;
+        }
+
+        if (res.status === 409) {
+          await store.update(item.id, {
+            status: "conflict",
+            lastError: json.error ?? "Conflict (HTTP 409)",
           });
           conflicts++;
           continue;
         }
 
-        await store.update(item.id, {
-          status: "pending",
-          retryCount: item.retryCount + 1,
-          lastError: json.error ?? `Transient server error (${res.status})`,
-        });
+        if (
+          res.status === 422 ||
+          res.status === 400 ||
+          res.status === 404 ||
+          res.status === 429
+        ) {
+          await store.update(item.id, {
+            status: "failed",
+            lastError: json.error ?? `HTTP ${res.status}`,
+          });
+          failed++;
+          continue;
+        }
+
+        const nextRetry = item.retryCount + 1;
+        if (nextRetry >= OFFLINE_MAX_RETRIES) {
+          await store.update(item.id, {
+            status: "failed",
+            retryCount: nextRetry,
+            lastError: `Stopped after ${OFFLINE_MAX_RETRIES} retries (${res.status}).`,
+          });
+        } else {
+          const delayMs = BASE_BACKOFF_MS * 2 ** (nextRetry - 1);
+          await store.update(item.id, {
+            status: "pending",
+            retryCount: nextRetry,
+            nextRetryAtMs: nowMs + delayMs,
+            lastError: json.error ?? `Transient server error (${res.status})`,
+          });
+        }
         failed++;
       } catch (err) {
-        await store.update(item.id, {
-          status: "pending",
-          retryCount: item.retryCount + 1,
-          lastError: err instanceof Error ? err.message : "Network unavailable",
-        });
+        const nextRetry = item.retryCount + 1;
+        if (nextRetry >= OFFLINE_MAX_RETRIES) {
+          await store.update(item.id, {
+            status: "failed",
+            retryCount: nextRetry,
+            lastError: `Stopped after ${OFFLINE_MAX_RETRIES} network failures.`,
+          });
+        } else {
+          const delayMs = BASE_BACKOFF_MS * 2 ** (nextRetry - 1);
+          await store.update(item.id, {
+            status: "pending",
+            retryCount: nextRetry,
+            nextRetryAtMs: nowMs + delayMs,
+            lastError:
+              err instanceof Error ? err.message : "Network unavailable",
+          });
+        }
         failed++;
       }
     }
 
     return {
-      total: candidates.length,
+      total: considered,
       synced,
       conflicts,
       failed,
+      authRequired,
+      quarantined,
     };
   };
 
@@ -232,6 +328,26 @@ export async function replayOfflineQueue(options?: {
   }
 
   return run();
+}
+
+export async function resumeAuthRequiredMutations(
+  activeUserId: string,
+  store: SyncStoreAdapter = dexieAdapter
+): Promise<void> {
+  const items = await store.listAll();
+  for (const item of items) {
+    if (
+      item.id !== undefined &&
+      item.status === "auth_required" &&
+      item.ownerUserId === activeUserId
+    ) {
+      await store.update(item.id, {
+        status: "pending",
+        lastError: null,
+        nextRetryAtMs: undefined,
+      });
+    }
+  }
 }
 
 export async function listQueuedMutations(
@@ -248,8 +364,8 @@ export async function discardQueuedMutation(
 }
 
 /**
- * Clears locally cached views, pending IndexedDB sync mutations, and dynamic navigation caches
- * when a user clears all workspace data from their profile.
+ * Clears locally cached views, pending IndexedDB sync mutations, user-specific
+ * sessionStorage markers (FIX-026), and all non-shell Cache Storage entries.
  */
 export async function clearOfflineWorkspaceData(): Promise<void> {
   const db = getOfflineDb();
@@ -259,6 +375,25 @@ export async function clearOfflineWorkspaceData(): Promise<void> {
   }
 
   if (typeof window !== "undefined") {
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < window.sessionStorage.length; i++) {
+        const key = window.sessionStorage.key(i);
+        if (
+          key &&
+          (key.startsWith("nyxe_welcome_tour_done:") ||
+            key.startsWith("nyxe_welcome_tour_state:"))
+        ) {
+          keysToRemove.push(key);
+        }
+      }
+      for (const k of keysToRemove) {
+        window.sessionStorage.removeItem(k);
+      }
+    } catch {
+      // Ignore restricted sessionStorage contexts
+    }
+
     try {
       if ("caches" in window) {
         const cacheNames = await window.caches.keys();

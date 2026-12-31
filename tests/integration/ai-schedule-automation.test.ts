@@ -106,13 +106,28 @@ describe("AI paragraph schedule auto-apply, full-feature CRUD, and undo", () => 
     expect(assistantMessage.meta?.executionMode).toBe("auto");
     expect(assistantMessage.meta?.engine).toBe("local_parser");
     expect(assistantMessage.meta?.autoEnabledModules).toContain("nutrition");
-    expect(
-      assistantMessage.pending_confirmation.every(
-        (a) => a.status === "confirmed"
-      )
-    ).toBe(true);
 
-    // Verify ALL features were populated automatically
+    // FIX-004: Sensitive/financial/preference mutations MUST stay pending even in auto mode!
+    const stillPending = assistantMessage.pending_confirmation.filter(
+      (a) => a.status === "pending"
+    );
+    expect(stillPending.length).toBeGreaterThan(0);
+    expect(
+      stillPending.some((a) => a.toolName === "create_transaction")
+    ).toBe(true);
+    expect(
+      stillPending.some((a) => a.toolName === "update_schedule_preferences")
+    ).toBe(true);
+    expect(await listTransactions(userA)).toHaveLength(0);
+
+    // Explicitly confirm the queued high-risk/financial/preference mutations
+    await confirmOrDiscardAiAction(userA, {
+      messageId: assistantMessage.id,
+      actionId: "all",
+      decision: "confirm",
+    });
+
+    // Verify ALL features were populated after confirmation
     const afterBundle = await getUserIdentityBundle(userA);
     expect(afterBundle?.preferences.wake_time_local).toBe("05:45");
     expect(afterBundle?.preferences.sleep_time_local).toBe("22:15");

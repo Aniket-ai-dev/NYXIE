@@ -99,7 +99,7 @@ export const DEMO_STEPS: DemoStepSpec[] = [
     shortLabel: "Ration",
     moduleTag: "GROCERY CHECKOUT BRIDGE",
     tone: "mint",
-    title: "Monthly Ration List -> Budget-Safe Checkout",
+    title: "Monthly Ration List → Budget-Safe Checkout",
     howItWorks:
       "Drafting a grocery or monthly ration list stays purely Planned—your bank balance isn't touched until you confirm purchase after shopping, which then logs an exact Actual expense.",
     howToOperate: [
@@ -167,7 +167,7 @@ export const DEMO_STEPS: DemoStepSpec[] = [
     howItWorks:
       "AI is 100% optional and never auto-mutates your money or schedule. Bring your own OpenAI, Anthropic, or Gemini key (encrypted AES-256-GCM server-side); AI drafts actions you must explicitly confirm.",
     howToOperate: [
-      "Add your own API key under Settings -> AI Config (or run completely manual).",
+      "Add your own API key under Settings → AI Config (or run completely manual).",
       "Ask the assistant to draft an expense, task, or meal summary.",
       "Review the structured preview card and click Confirm or Discard.",
     ],

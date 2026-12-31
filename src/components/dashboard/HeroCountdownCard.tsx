@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, Sparkles } from "lucide-react";
 import { DifficultyStars, NeoAvatar } from "@/components/ui/neo-artwork";
-import { Button, Input } from "@/components/ui/primitives";
+import { Button, Input, StatusBanner } from "@/components/ui/primitives";
+import { apiMutate } from "@/lib/client/api";
 import type { HeroFocusData } from "./types";
 
 function computeRemainingParts(
@@ -46,6 +47,7 @@ export function HeroCountdownCard({
   const [nowMs, setNowMs] = useState(initialNowMs);
   const [quickNote, setQuickNote] = useState("");
   const [completing, setCompleting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -82,29 +84,33 @@ export function HeroCountdownCard({
   const parts = computeRemainingParts(focus.targetIso, nowMs);
 
   async function handleComplete() {
-    if (!focus || !focus.canCompleteDirect) return;
+    if (!focus || !focus.canCompleteDirect || completing) return;
     if (onDemoComplete) {
       onDemoComplete(focus, quickNote);
       setQuickNote("");
       return;
     }
     setCompleting(true);
+    setErrorMsg(null);
     try {
-      if (focus.kind === "task") {
-        await fetch(`/api/tasks/${focus.sourceId}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            status: "completed",
-            ...(quickNote.trim() ? { notes: quickNote.trim() } : {}),
-          }),
-        });
-      } else if (focus.kind === "reminder") {
-        await fetch(`/api/reminders/${focus.sourceId}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: "dismissed" }),
-        });
+      const res =
+        focus.kind === "task"
+          ? await apiMutate(`/api/tasks/${focus.sourceId}`, {
+              method: "PATCH",
+              body: {
+                status: "completed",
+                ...(quickNote.trim() ? { notes: quickNote.trim() } : {}),
+              },
+            })
+          : focus.kind === "reminder"
+            ? await apiMutate(`/api/reminders/${focus.sourceId}`, {
+                method: "PATCH",
+                body: { status: "dismissed" },
+              })
+            : { ok: false, error: "Unsupported focus item." };
+      if (!res.ok) {
+        setErrorMsg(res.error ?? "Could not complete item.");
+        return;
       }
       setQuickNote("");
       router.refresh();
@@ -189,6 +195,7 @@ export function HeroCountdownCard({
       </div>
 
       {/* Optional Quick Note & Signature Yellow CTA */}
+      {errorMsg ? <StatusBanner tone="error" message={errorMsg} /> : null}
       {focus.canCompleteDirect ? (
         <div className="space-y-3 pt-1">
           {focus.kind === "task" ? (

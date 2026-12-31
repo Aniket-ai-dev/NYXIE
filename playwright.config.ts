@@ -21,6 +21,18 @@ export default defineConfig({
       name: "mobile-chromium",
       use: { ...devices["Pixel 7"], viewport: { width: 375, height: 812 } },
     },
+    {
+      name: "desktop-firefox",
+      use: { ...devices["Desktop Firefox"], viewport: { width: 1280, height: 800 } },
+    },
+    {
+      name: "desktop-webkit",
+      use: { ...devices["Desktop Safari"], viewport: { width: 1280, height: 800 } },
+    },
+    {
+      name: "mobile-webkit",
+      use: { ...devices["iPhone 14"], viewport: { width: 375, height: 812 } },
+    },
   ],
   webServer: {
     command: "npx next start -p 3100 -H 127.0.0.1",

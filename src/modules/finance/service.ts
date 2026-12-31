@@ -1,4 +1,7 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { isFirebaseConfigured, isLocalHarnessAllowed } from "@/lib/env";
 import { getAdminDb } from "@/lib/firebase/admin";
 import {
@@ -12,6 +15,7 @@ import { AppHttpError, sanitizePlainText } from "@/lib/security/sanitize";
 import {
   getHarnessCollection,
   mutateHarnessCollection,
+  mutateHarnessState,
 } from "@/services/database/harness";
 import type {
   BudgetCategoryRow,
@@ -37,7 +41,84 @@ export function computeWalletDeltaMinor(
   if (status !== "actual") return 0;
   if (type === "income") return amountMinor;
   if (type === "expense") return -amountMinor;
+  if (type === "transfer") return -amountMinor;
   return 0;
+}
+
+/**
+ * Returns per-wallet net deltas for a transaction.
+ * Transfers debit `wallet_id` and credit `destination_wallet_id` atomically.
+ */
+export function computeTransactionWalletDeltas(tx: {
+  type: TransactionType;
+  status: TransactionStatus;
+  amount_minor: number;
+  wallet_id: string | null;
+  destination_wallet_id?: string | null;
+}): Map<string, number> {
+  const deltas = new Map<string, number>();
+  if (tx.status !== "actual" || tx.amount_minor === 0) return deltas;
+
+  if (tx.type === "income" && tx.wallet_id) {
+    deltas.set(tx.wallet_id, (deltas.get(tx.wallet_id) ?? 0) + tx.amount_minor);
+  } else if (tx.type === "expense" && tx.wallet_id) {
+    deltas.set(tx.wallet_id, (deltas.get(tx.wallet_id) ?? 0) - tx.amount_minor);
+  } else if (tx.type === "transfer") {
+    if (tx.wallet_id) {
+      deltas.set(tx.wallet_id, (deltas.get(tx.wallet_id) ?? 0) - tx.amount_minor);
+    }
+    if (tx.destination_wallet_id && tx.destination_wallet_id !== tx.wallet_id) {
+      deltas.set(
+        tx.destination_wallet_id,
+        (deltas.get(tx.destination_wallet_id) ?? 0) + tx.amount_minor
+      );
+    }
+  }
+  return deltas;
+}
+
+export function assertOwnedReceiptPath(
+  userId: string,
+  receiptPath?: string | null
+): void {
+  if (!receiptPath) return;
+  if (
+    receiptPath.includes("..") ||
+    receiptPath.includes("\\") ||
+    !receiptPath.startsWith(`receipts/${userId}/`) ||
+    !/^receipts\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9][A-Za-z0-9._-]{0,160}\.(jpg|jpeg|png|webp|pdf)$/.test(
+      receiptPath
+    )
+  ) {
+    throw new AppHttpError(
+      "Receipt path must belong to the authenticated user.",
+      403,
+      "INVALID_RECEIPT_PATH"
+    );
+  }
+}
+
+function tryDeleteLocalReceiptFile(
+  userId: string,
+  receiptPath?: string | null
+): void {
+  if (!receiptPath || !isLocalHarnessAllowed()) return;
+  try {
+    if (!receiptPath.startsWith(`receipts/${userId}/`) || receiptPath.includes("..")) {
+      return;
+    }
+    const baseDir =
+      process.env.VERCEL === "1"
+        ? path.resolve(os.tmpdir())
+        : path.resolve(process.cwd(), ".tmp");
+    const userRoot = path.resolve(baseDir, "receipts", userId);
+    const resolved = path.resolve(baseDir, receiptPath);
+    if (resolved.startsWith(`${userRoot}${path.sep}`) && fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
+    }
+  } catch {
+    // Non-fatal orphan cleanup
+  }
 }
 
 /**
@@ -308,25 +389,53 @@ export async function deleteWallet(
     const ref = userCollection(db, userId, "wallets").doc(walletId);
     const snap = await ref.get();
     if (!snap.exists) throw new AppHttpError("Wallet not found", 404, "NOT_FOUND");
+    const [srcTx, dstTx] = await Promise.all([
+      userCollection(db, userId, "transactions")
+        .where("wallet_id", "==", walletId)
+        .limit(1)
+        .get(),
+      userCollection(db, userId, "transactions")
+        .where("destination_wallet_id", "==", walletId)
+        .limit(1)
+        .get(),
+    ]);
+    if (!srcTx.empty || !dstTx.empty) {
+      throw new AppHttpError(
+        "This wallet has linked transactions. Archive it instead of deleting.",
+        409,
+        "WALLET_IN_USE"
+      );
+    }
     await ref.delete();
     return;
   }
   if (!isLocalHarnessAllowed()) throw new AppHttpError("Database unavailable", 503);
-  const removed = mutateHarnessCollection<WalletRow>(
-    "wallets",
-    userId,
-    (allRows) => {
-      const exists = allRows.some(
-        (w) => w.id === walletId && w.user_id === userId
-      );
-      if (!exists) return { nextRows: allRows, result: false };
-      return {
-        nextRows: allRows.filter((w) => !(w.id === walletId && w.user_id === userId)),
-        result: true,
-      };
+  mutateHarnessState((state) => {
+    const wallets = (state.collections.wallets ?? []) as unknown as WalletRow[];
+    const exists = wallets.some(
+      (w) => w.id === walletId && w.user_id === userId
+    );
+    if (!exists) {
+      throw new AppHttpError("Wallet not found", 404, "NOT_FOUND");
     }
-  ) as boolean;
-  if (!removed) throw new AppHttpError("Wallet not found", 404, "NOT_FOUND");
+    const transactions = (state.collections.transactions ??
+      []) as unknown as TransactionRow[];
+    const inUse = transactions.some(
+      (t) =>
+        t.user_id === userId &&
+        (t.wallet_id === walletId || t.destination_wallet_id === walletId)
+    );
+    if (inUse) {
+      throw new AppHttpError(
+        "This wallet has linked transactions. Archive it instead of deleting.",
+        409,
+        "WALLET_IN_USE"
+      );
+    }
+    state.collections.wallets = wallets.filter(
+      (w) => !(w.id === walletId && w.user_id === userId)
+    ) as unknown as Array<Record<string, unknown>>;
+  });
 }
 
 export async function listBudgets(userId: string): Promise<{
@@ -721,31 +830,11 @@ export async function getTransactionById(
   );
 }
 
-async function adjustHarnessWalletBalance(
-  userId: string,
-  walletId: string | null | undefined,
-  deltaMinor: number
-): Promise<void> {
-  if (!walletId || deltaMinor === 0 || !isLocalHarnessAllowed()) return;
-  mutateHarnessCollection<WalletRow>("wallets", userId, (allRows) => {
-    const nextRows = allRows.map((w) => {
-      if (w.id === walletId && w.user_id === userId) {
-        return {
-          ...w,
-          current_balance_minor: addMinor(w.current_balance_minor, deltaMinor),
-          updated_at: new Date().toISOString(),
-        };
-      }
-      return w;
-    });
-    return { nextRows, result: true };
-  });
-}
-
 export async function createTransaction(
   userId: string,
   input: {
     wallet_id?: string | null;
+    destination_wallet_id?: string | null;
     budget_id?: string | null;
     category_id?: string | null;
     type: TransactionType;
@@ -767,6 +856,25 @@ export async function createTransaction(
   const cleanTitle = sanitizePlainText(input.merchant_or_title, 140);
   const cleanNotes = sanitizePlainText(input.notes ?? "", 1000);
   const cleanCategory = sanitizePlainText(input.category_name || "General", 60);
+
+  assertOwnedReceiptPath(userId, input.receipt_path);
+
+  if (input.type === "transfer") {
+    if (!input.wallet_id || !input.destination_wallet_id) {
+      throw new AppHttpError(
+        "Source and destination wallets are required for transfers.",
+        422,
+        "INVALID_TRANSFER"
+      );
+    }
+    if (input.wallet_id === input.destination_wallet_id) {
+      throw new AppHttpError(
+        "Cannot transfer to the same wallet.",
+        422,
+        "SAME_WALLET_TRANSFER"
+      );
+    }
+  }
 
   if (isFirebaseConfigured()) {
     const db = getAdminDb();
@@ -795,16 +903,27 @@ export async function createTransaction(
         }
       }
 
-      let walletSnapData: WalletRow | null = null;
-      const walletRef = input.wallet_id
-        ? userCollection(db, userId, "wallets").doc(input.wallet_id)
-        : null;
-      if (walletRef) {
-        const wSnap = await tx.get(walletRef);
+      const walletCache = new Map<
+        string,
+        { ref: FirebaseFirestore.DocumentReference; row: WalletRow }
+      >();
+      const walletIdsToLoad = new Set<string>();
+      if (input.wallet_id) walletIdsToLoad.add(input.wallet_id);
+      if (input.destination_wallet_id) {
+        walletIdsToLoad.add(input.destination_wallet_id);
+      }
+
+      for (const wid of walletIdsToLoad) {
+        const wRef = userCollection(db, userId, "wallets").doc(wid);
+        const wSnap = await tx.get(wRef);
         if (!wSnap.exists) {
-          throw new AppHttpError("Selected wallet was not found.", 404, "NOT_FOUND");
+          throw new AppHttpError(
+            "Selected wallet was not found.",
+            404,
+            "NOT_FOUND"
+          );
         }
-        walletSnapData = wSnap.data() as WalletRow;
+        walletCache.set(wid, { ref: wRef, row: wSnap.data() as WalletRow });
       }
 
       if (input.budget_id) {
@@ -812,7 +931,11 @@ export async function createTransaction(
           userCollection(db, userId, "budgets").doc(input.budget_id)
         );
         if (!bSnap.exists) {
-          throw new AppHttpError("Selected budget was not found.", 404, "NOT_FOUND");
+          throw new AppHttpError(
+            "Selected budget was not found.",
+            404,
+            "NOT_FOUND"
+          );
         }
       }
 
@@ -821,6 +944,8 @@ export async function createTransaction(
         id: docRef.id,
         user_id: userId,
         wallet_id: input.wallet_id ?? null,
+        destination_wallet_id:
+          input.type === "transfer" ? (input.destination_wallet_id ?? null) : null,
         budget_id: input.budget_id ?? null,
         category_id: input.category_id ?? null,
         type: input.type,
@@ -853,15 +978,19 @@ export async function createTransaction(
         );
       }
 
-      const delta = computeWalletDeltaMinor(row.type, row.status, row.amount_minor);
-      if (walletRef && walletSnapData && delta !== 0) {
-        tx.update(walletRef, {
-          current_balance_minor: addMinor(
-            walletSnapData.current_balance_minor,
-            delta
-          ),
-          updated_at: now,
-        });
+      const deltas = computeTransactionWalletDeltas(row);
+      for (const [wid, delta] of deltas.entries()) {
+        if (delta === 0) continue;
+        const entry = walletCache.get(wid);
+        if (entry) {
+          tx.update(entry.ref, {
+            current_balance_minor: addMinor(
+              entry.row.current_balance_minor,
+              delta
+            ),
+            updated_at: now,
+          });
+        }
       }
 
       return { transaction: row, deduplicated: false };
@@ -888,77 +1017,96 @@ export async function createTransaction(
     throw new AppHttpError("Database unavailable", 503);
   }
 
-  if (input.wallet_id) {
-    const ownsWallet = getHarnessCollection<WalletRow>("wallets", userId).some(
-      (w) => w.id === input.wallet_id
-    );
-    if (!ownsWallet) {
+  const outcome = mutateHarnessState<{
+    transaction: TransactionRow;
+    deduplicated: boolean;
+  }>((state) => {
+    const txRows = (state.collections.transactions ??
+      []) as unknown as TransactionRow[];
+    const wallets = (state.collections.wallets ?? []) as unknown as WalletRow[];
+    const budgets = (state.collections.budgets ?? []) as unknown as BudgetRow[];
+
+    if (idempotencyKey) {
+      const dup = txRows.find(
+        (r) => r.user_id === userId && r.idempotency_key === idempotencyKey
+      );
+      if (dup) {
+        return { transaction: dup, deduplicated: true };
+      }
+    }
+
+    if (
+      input.wallet_id &&
+      !wallets.some((w) => w.id === input.wallet_id && w.user_id === userId)
+    ) {
       throw new AppHttpError("Selected wallet was not found.", 404, "NOT_FOUND");
     }
-  }
-  if (input.budget_id) {
-    const ownsBudget = getHarnessCollection<BudgetRow>("budgets", userId).some(
-      (b) => b.id === input.budget_id
-    );
-    if (!ownsBudget) {
+    if (
+      input.destination_wallet_id &&
+      !wallets.some(
+        (w) => w.id === input.destination_wallet_id && w.user_id === userId
+      )
+    ) {
+      throw new AppHttpError(
+        "Destination wallet was not found.",
+        404,
+        "NOT_FOUND"
+      );
+    }
+    if (
+      input.budget_id &&
+      !budgets.some((b) => b.id === input.budget_id && b.user_id === userId)
+    ) {
       throw new AppHttpError("Selected budget was not found.", 404, "NOT_FOUND");
     }
-  }
 
-  const outcome = mutateHarnessCollection<TransactionRow>(
-    "transactions",
-    userId,
-    (allRows, userRows) => {
-      if (idempotencyKey) {
-        const dup = userRows.find((r) => r.idempotency_key === idempotencyKey);
-        if (dup) {
-          return {
-            nextRows: allRows,
-            result: { transaction: dup, deduplicated: true },
-          };
-        }
-      }
+    const row: TransactionRow = {
+      id: crypto.randomUUID(),
+      user_id: userId,
+      wallet_id: input.wallet_id ?? null,
+      destination_wallet_id:
+        input.type === "transfer" ? (input.destination_wallet_id ?? null) : null,
+      budget_id: input.budget_id ?? null,
+      category_id: input.category_id ?? null,
+      type: input.type,
+      status: input.status,
+      amount_minor: input.amount_minor,
+      currency: input.currency.toUpperCase(),
+      category_name: cleanCategory,
+      payment_method: input.payment_method,
+      merchant_or_title: cleanTitle,
+      notes: cleanNotes,
+      source_module: input.source_module,
+      source_id: input.source_id ?? null,
+      receipt_path: input.receipt_path ?? null,
+      occurred_at: input.occurred_at ?? now,
+      idempotency_key: idempotencyKey ?? null,
+      created_at: now,
+      updated_at: now,
+    };
 
-      const row: TransactionRow = {
-        id: crypto.randomUUID(),
-        user_id: userId,
-        wallet_id: input.wallet_id ?? null,
-        budget_id: input.budget_id ?? null,
-        category_id: input.category_id ?? null,
-        type: input.type,
-        status: input.status,
-        amount_minor: input.amount_minor,
-        currency: input.currency.toUpperCase(),
-        category_name: cleanCategory,
-        payment_method: input.payment_method,
-        merchant_or_title: cleanTitle,
-        notes: cleanNotes,
-        source_module: input.source_module,
-        source_id: input.source_id ?? null,
-        receipt_path: input.receipt_path ?? null,
-        occurred_at: input.occurred_at ?? now,
-        idempotency_key: idempotencyKey ?? null,
-        created_at: now,
-        updated_at: now,
-      };
-      return {
-        nextRows: [...allRows, row],
-        result: { transaction: row, deduplicated: false },
-      };
+    state.collections.transactions = [...txRows, row] as unknown as Array<
+      Record<string, unknown>
+    >;
+
+    const deltas = computeTransactionWalletDeltas(row);
+    if (deltas.size > 0) {
+      state.collections.wallets = wallets.map((w) => {
+        if (w.user_id !== userId) return w;
+        const d = deltas.get(w.id) ?? 0;
+        if (d === 0) return w;
+        return {
+          ...w,
+          current_balance_minor: addMinor(w.current_balance_minor, d),
+          updated_at: now,
+        };
+      }) as unknown as Array<Record<string, unknown>>;
     }
-  ) as { transaction: TransactionRow; deduplicated: boolean };
+
+    return { transaction: row, deduplicated: false };
+  });
 
   if (!outcome.deduplicated) {
-    const delta = computeWalletDeltaMinor(
-      outcome.transaction.type,
-      outcome.transaction.status,
-      outcome.transaction.amount_minor
-    );
-    await adjustHarnessWalletBalance(
-      userId,
-      outcome.transaction.wallet_id,
-      delta
-    );
     await recordAuditLog({
       userId,
       action: "finance.transaction_created",
@@ -980,6 +1128,7 @@ export async function updateTransaction(
   txId: string,
   patch: Partial<{
     wallet_id: string | null;
+    destination_wallet_id: string | null;
     budget_id: string | null;
     type: TransactionType;
     status: TransactionStatus;
@@ -994,6 +1143,67 @@ export async function updateTransaction(
   }>
 ): Promise<TransactionRow> {
   const now = new Date().toISOString();
+  if (patch.receipt_path !== undefined) {
+    assertOwnedReceiptPath(userId, patch.receipt_path);
+  }
+
+  const mergeRow = (existing: TransactionRow): TransactionRow => {
+    const nextType = patch.type ?? existing.type;
+    const nextWalletId =
+      patch.wallet_id !== undefined ? patch.wallet_id : existing.wallet_id;
+    const nextDestWalletId =
+      nextType === "transfer"
+        ? patch.destination_wallet_id !== undefined
+          ? patch.destination_wallet_id
+          : (existing.destination_wallet_id ?? null)
+        : null;
+    if (nextType === "transfer") {
+      if (!nextWalletId || !nextDestWalletId) {
+        throw new AppHttpError(
+          "Source and destination wallets are required for transfers.",
+          422,
+          "INVALID_TRANSFER"
+        );
+      }
+      if (nextWalletId === nextDestWalletId) {
+        throw new AppHttpError(
+          "Cannot transfer to the same wallet.",
+          422,
+          "SAME_WALLET_TRANSFER"
+        );
+      }
+    }
+    return {
+      ...existing,
+      wallet_id: nextWalletId,
+      destination_wallet_id: nextDestWalletId,
+      budget_id:
+        patch.budget_id !== undefined ? patch.budget_id : existing.budget_id,
+      type: nextType,
+      status: patch.status ?? existing.status,
+      amount_minor: patch.amount_minor ?? existing.amount_minor,
+      currency: patch.currency?.toUpperCase() ?? existing.currency,
+      category_name:
+        patch.category_name !== undefined
+          ? sanitizePlainText(patch.category_name, 60)
+          : existing.category_name,
+      payment_method: patch.payment_method ?? existing.payment_method,
+      merchant_or_title:
+        patch.merchant_or_title !== undefined
+          ? sanitizePlainText(patch.merchant_or_title, 140)
+          : existing.merchant_or_title,
+      notes:
+        patch.notes !== undefined
+          ? sanitizePlainText(patch.notes, 1000)
+          : existing.notes,
+      receipt_path:
+        patch.receipt_path !== undefined
+          ? patch.receipt_path
+          : existing.receipt_path,
+      occurred_at: patch.occurred_at ?? existing.occurred_at,
+      updated_at: now,
+    };
+  };
 
   if (isFirebaseConfigured()) {
     const db = getAdminDb();
@@ -1006,90 +1216,66 @@ export async function updateTransaction(
         throw new AppHttpError("Transaction not found.", 404, "NOT_FOUND");
       }
       const existing = txSnap.data() as TransactionRow;
+      const nextRow = mergeRow(existing);
 
-      const nextRow: TransactionRow = {
-        ...existing,
-        wallet_id:
-          patch.wallet_id !== undefined ? patch.wallet_id : existing.wallet_id,
-        budget_id:
-          patch.budget_id !== undefined ? patch.budget_id : existing.budget_id,
-        type: patch.type ?? existing.type,
-        status: patch.status ?? existing.status,
-        amount_minor: patch.amount_minor ?? existing.amount_minor,
-        currency: patch.currency?.toUpperCase() ?? existing.currency,
-        category_name:
-          patch.category_name !== undefined
-            ? sanitizePlainText(patch.category_name, 60)
-            : existing.category_name,
-        payment_method: patch.payment_method ?? existing.payment_method,
-        merchant_or_title:
-          patch.merchant_or_title !== undefined
-            ? sanitizePlainText(patch.merchant_or_title, 140)
-            : existing.merchant_or_title,
-        notes:
-          patch.notes !== undefined
-            ? sanitizePlainText(patch.notes, 1000)
-            : existing.notes,
-        receipt_path:
-          patch.receipt_path !== undefined
-            ? patch.receipt_path
-            : existing.receipt_path,
-        occurred_at: patch.occurred_at ?? existing.occurred_at,
-        updated_at: now,
-      };
+      // Validate referenced wallet/budget existence strictly inside transaction (FIX-009).
+      const prevDeltas = computeTransactionWalletDeltas(existing);
+      const nextDeltas = computeTransactionWalletDeltas(nextRow);
+      const netDiff = new Map<string, number>();
+      for (const [wid, d] of prevDeltas.entries()) {
+        netDiff.set(wid, (netDiff.get(wid) ?? 0) - d);
+      }
+      for (const [wid, d] of nextDeltas.entries()) {
+        netDiff.set(wid, (netDiff.get(wid) ?? 0) + d);
+      }
 
-      const prevDelta = computeWalletDeltaMinor(
-        existing.type,
-        existing.status,
-        existing.amount_minor
-      );
-      const nextDelta = computeWalletDeltaMinor(
-        nextRow.type,
-        nextRow.status,
-        nextRow.amount_minor
-      );
+      const walletsToVerify = new Set<string>(netDiff.keys());
+      if (patch.wallet_id) walletsToVerify.add(patch.wallet_id);
+      if (patch.destination_wallet_id) {
+        walletsToVerify.add(patch.destination_wallet_id);
+      }
 
-      if (existing.wallet_id === nextRow.wallet_id) {
-        const diff = subtractMinor(nextDelta, prevDelta);
-        if (nextRow.wallet_id && diff !== 0) {
-          const wRef = userCollection(db, userId, "wallets").doc(
-            nextRow.wallet_id
+      const walletDocs = new Map<
+        string,
+        { ref: FirebaseFirestore.DocumentReference; row: WalletRow }
+      >();
+      for (const wid of walletsToVerify) {
+        const wRef = userCollection(db, userId, "wallets").doc(wid);
+        const wSnap = await tx.get(wRef);
+        if (!wSnap.exists) {
+          throw new AppHttpError(
+            "Referenced wallet was not found.",
+            404,
+            "NOT_FOUND"
           );
-          const wSnap = await tx.get(wRef);
-          if (wSnap.exists) {
-            const w = wSnap.data() as WalletRow;
-            tx.update(wRef, {
-              current_balance_minor: addMinor(w.current_balance_minor, diff),
-              updated_at: now,
-            });
-          }
         }
-      } else {
-        if (existing.wallet_id && prevDelta !== 0) {
-          const oldRef = userCollection(db, userId, "wallets").doc(
-            existing.wallet_id
+        walletDocs.set(wid, { ref: wRef, row: wSnap.data() as WalletRow });
+      }
+
+      if (patch.budget_id) {
+        const bSnap = await tx.get(
+          userCollection(db, userId, "budgets").doc(patch.budget_id)
+        );
+        if (!bSnap.exists) {
+          throw new AppHttpError(
+            "Referenced budget was not found.",
+            404,
+            "NOT_FOUND"
           );
-          const oldSnap = await tx.get(oldRef);
-          if (oldSnap.exists) {
-            const w = oldSnap.data() as WalletRow;
-            tx.update(oldRef, {
-              current_balance_minor: addMinor(w.current_balance_minor, -prevDelta),
-              updated_at: now,
-            });
-          }
         }
-        if (nextRow.wallet_id && nextDelta !== 0) {
-          const newRef = userCollection(db, userId, "wallets").doc(
-            nextRow.wallet_id
-          );
-          const newSnap = await tx.get(newRef);
-          if (newSnap.exists) {
-            const w = newSnap.data() as WalletRow;
-            tx.update(newRef, {
-              current_balance_minor: addMinor(w.current_balance_minor, nextDelta),
-              updated_at: now,
-            });
-          }
+      }
+
+      for (const [wid, diff] of netDiff.entries()) {
+        if (diff === 0) continue;
+        const entry = walletDocs.get(wid);
+        if (entry) {
+          tx.update(entry.ref, {
+            current_balance_minor: addMinor(
+              entry.row.current_balance_minor,
+              diff
+            ),
+            updated_at: now,
+          });
         }
       }
 
@@ -1111,73 +1297,85 @@ export async function updateTransaction(
     return updated.nextRow;
   }
 
-  const existing = await getTransactionById(userId, txId);
-  if (!existing) {
-    throw new AppHttpError("Transaction not found.", 404, "NOT_FOUND");
+  if (!isLocalHarnessAllowed()) {
+    throw new AppHttpError("Database unavailable", 503);
   }
 
-  const prevDelta = computeWalletDeltaMinor(
-    existing.type,
-    existing.status,
-    existing.amount_minor
-  );
+  const updated = mutateHarnessState<{
+    existing: TransactionRow;
+    nextRow: TransactionRow;
+  }>((state) => {
+    const txRows = (state.collections.transactions ??
+      []) as unknown as TransactionRow[];
+    const wallets = (state.collections.wallets ?? []) as unknown as WalletRow[];
+    const budgets = (state.collections.budgets ?? []) as unknown as BudgetRow[];
 
-  const nextRow: TransactionRow = {
-    ...existing,
-    wallet_id: patch.wallet_id !== undefined ? patch.wallet_id : existing.wallet_id,
-    budget_id: patch.budget_id !== undefined ? patch.budget_id : existing.budget_id,
-    type: patch.type ?? existing.type,
-    status: patch.status ?? existing.status,
-    amount_minor: patch.amount_minor ?? existing.amount_minor,
-    currency: patch.currency?.toUpperCase() ?? existing.currency,
-    category_name:
-      patch.category_name !== undefined
-        ? sanitizePlainText(patch.category_name, 60)
-        : existing.category_name,
-    payment_method: patch.payment_method ?? existing.payment_method,
-    merchant_or_title:
-      patch.merchant_or_title !== undefined
-        ? sanitizePlainText(patch.merchant_or_title, 140)
-        : existing.merchant_or_title,
-    notes:
-      patch.notes !== undefined
-        ? sanitizePlainText(patch.notes, 1000)
-        : existing.notes,
-    receipt_path:
-      patch.receipt_path !== undefined ? patch.receipt_path : existing.receipt_path,
-    occurred_at: patch.occurred_at ?? existing.occurred_at,
-    updated_at: now,
-  };
+    const existing = txRows.find((r) => r.id === txId && r.user_id === userId);
+    if (!existing) {
+      throw new AppHttpError("Transaction not found.", 404, "NOT_FOUND");
+    }
+    const nextRow = mergeRow(existing);
 
-  if (isLocalHarnessAllowed()) {
-    mutateHarnessCollection<TransactionRow>(
-      "transactions",
-      userId,
-      (allRows) => ({
-        nextRows: allRows.map((r) =>
-          r.id === txId && r.user_id === userId ? nextRow : r
-        ),
-        result: nextRow,
-      })
-    );
-  }
+    if (
+      patch.wallet_id &&
+      !wallets.some((w) => w.id === patch.wallet_id && w.user_id === userId)
+    ) {
+      throw new AppHttpError("Referenced wallet was not found.", 404, "NOT_FOUND");
+    }
+    if (
+      patch.destination_wallet_id &&
+      !wallets.some(
+        (w) => w.id === patch.destination_wallet_id && w.user_id === userId
+      )
+    ) {
+      throw new AppHttpError(
+        "Destination wallet was not found.",
+        404,
+        "NOT_FOUND"
+      );
+    }
+    if (
+      patch.budget_id &&
+      !budgets.some((b) => b.id === patch.budget_id && b.user_id === userId)
+    ) {
+      throw new AppHttpError("Referenced budget was not found.", 404, "NOT_FOUND");
+    }
 
-  const nextDelta = computeWalletDeltaMinor(
-    nextRow.type,
-    nextRow.status,
-    nextRow.amount_minor
-  );
+    const prevDeltas = computeTransactionWalletDeltas(existing);
+    const nextDeltas = computeTransactionWalletDeltas(nextRow);
+    const netDiff = new Map<string, number>();
+    for (const [wid, d] of prevDeltas.entries()) {
+      netDiff.set(wid, (netDiff.get(wid) ?? 0) - d);
+    }
+    for (const [wid, d] of nextDeltas.entries()) {
+      netDiff.set(wid, (netDiff.get(wid) ?? 0) + d);
+    }
 
-  if (existing.wallet_id === nextRow.wallet_id) {
-    await adjustHarnessWalletBalance(
-      userId,
-      nextRow.wallet_id,
-      subtractMinor(nextDelta, prevDelta)
-    );
-  } else {
-    await adjustHarnessWalletBalance(userId, existing.wallet_id, -prevDelta);
-    await adjustHarnessWalletBalance(userId, nextRow.wallet_id, nextDelta);
-  }
+    for (const wid of netDiff.keys()) {
+      if (
+        (netDiff.get(wid) ?? 0) !== 0 &&
+        !wallets.some((w) => w.id === wid && w.user_id === userId)
+      ) {
+        throw new AppHttpError("Referenced wallet was not found.", 404, "NOT_FOUND");
+      }
+    }
+
+    state.collections.transactions = txRows.map((r) =>
+      r.id === txId && r.user_id === userId ? nextRow : r
+    ) as unknown as Array<Record<string, unknown>>;
+    state.collections.wallets = wallets.map((w) => {
+      if (w.user_id !== userId) return w;
+      const diff = netDiff.get(w.id) ?? 0;
+      if (diff === 0) return w;
+      return {
+        ...w,
+        current_balance_minor: addMinor(w.current_balance_minor, diff),
+        updated_at: now,
+      };
+    }) as unknown as Array<Record<string, unknown>>;
+
+    return { existing, nextRow };
+  });
 
   await recordAuditLog({
     userId,
@@ -1185,13 +1383,13 @@ export async function updateTransaction(
     entityType: "transaction",
     entityId: txId,
     metadata: {
-      previous_amount_minor: existing.amount_minor,
-      next_amount_minor: nextRow.amount_minor,
-      status: nextRow.status,
+      previous_amount_minor: updated.existing.amount_minor,
+      next_amount_minor: updated.nextRow.amount_minor,
+      status: updated.nextRow.status,
     },
   });
 
-  return nextRow;
+  return updated.nextRow;
 }
 
 export async function deleteTransaction(
@@ -1210,21 +1408,16 @@ export async function deleteTransaction(
         throw new AppHttpError("Transaction not found.", 404, "NOT_FOUND");
       }
       const existing = txSnap.data() as TransactionRow;
-      const prevDelta = computeWalletDeltaMinor(
-        existing.type,
-        existing.status,
-        existing.amount_minor
-      );
+      const deltas = computeTransactionWalletDeltas(existing);
 
-      if (existing.wallet_id && prevDelta !== 0) {
-        const wRef = userCollection(db, userId, "wallets").doc(
-          existing.wallet_id
-        );
+      for (const [wid, delta] of deltas.entries()) {
+        if (delta === 0) continue;
+        const wRef = userCollection(db, userId, "wallets").doc(wid);
         const wSnap = await tx.get(wRef);
         if (wSnap.exists) {
           const w = wSnap.data() as WalletRow;
           tx.update(wRef, {
-            current_balance_minor: addMinor(w.current_balance_minor, -prevDelta),
+            current_balance_minor: addMinor(w.current_balance_minor, -delta),
             updated_at: now,
           });
         }
@@ -1241,29 +1434,40 @@ export async function deleteTransaction(
     return;
   }
 
-  const existing = await getTransactionById(userId, txId);
-  if (!existing) {
-    throw new AppHttpError("Transaction not found.", 404, "NOT_FOUND");
+  if (!isLocalHarnessAllowed()) {
+    throw new AppHttpError("Database unavailable", 503);
   }
 
-  const prevDelta = computeWalletDeltaMinor(
-    existing.type,
-    existing.status,
-    existing.amount_minor
-  );
+  const deleted = mutateHarnessState<TransactionRow>((state) => {
+    const txRows = (state.collections.transactions ??
+      []) as unknown as TransactionRow[];
+    const wallets = (state.collections.wallets ?? []) as unknown as WalletRow[];
+    const existing = txRows.find((r) => r.id === txId && r.user_id === userId);
+    if (!existing) {
+      throw new AppHttpError("Transaction not found.", 404, "NOT_FOUND");
+    }
+    const deltas = computeTransactionWalletDeltas(existing);
+    state.collections.transactions = txRows.filter(
+      (r) => !(r.id === txId && r.user_id === userId)
+    ) as unknown as Array<Record<string, unknown>>;
+    if (deltas.size > 0) {
+      const now = new Date().toISOString();
+      state.collections.wallets = wallets.map((w) => {
+        if (w.user_id !== userId) return w;
+        const d = deltas.get(w.id) ?? 0;
+        if (d === 0) return w;
+        return {
+          ...w,
+          current_balance_minor: addMinor(w.current_balance_minor, -d),
+          updated_at: now,
+        };
+      }) as unknown as Array<Record<string, unknown>>;
+    }
+    return existing;
+  });
 
-  if (isLocalHarnessAllowed()) {
-    mutateHarnessCollection<TransactionRow>(
-      "transactions",
-      userId,
-      (allRows) => ({
-        nextRows: allRows.filter((r) => !(r.id === txId && r.user_id === userId)),
-        result: true,
-      })
-    );
-  }
+  tryDeleteLocalReceiptFile(userId, deleted.receipt_path);
 
-  await adjustHarnessWalletBalance(userId, existing.wallet_id, -prevDelta);
   await recordAuditLog({
     userId,
     action: "finance.transaction_deleted",

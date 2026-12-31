@@ -6,6 +6,7 @@ import {
 } from "@/lib/constants";
 import { isFirebaseConfigured, isLocalHarnessAllowed } from "@/lib/env";
 import { getAdminAuth } from "@/lib/firebase/admin";
+import { recordSecurityEvent } from "@/lib/security/audit";
 import {
   loadHarnessState,
   verifyHarnessSessionToken,
@@ -32,6 +33,7 @@ export async function getAuthenticatedUser(): Promise<AuthUserSummary | null> {
         emailVerified: Boolean(decoded.email_verified),
       };
     } catch {
+      recordSecurityEvent("auth.session_invalid", { reason: "firebase_verify_failed" });
       return null;
     }
   }
@@ -44,7 +46,10 @@ export async function getAuthenticatedUser(): Promise<AuthUserSummary | null> {
   if (!token) return null;
 
   const userId = verifyHarnessSessionToken(token);
-  if (!userId) return null;
+  if (!userId) {
+    recordSecurityEvent("auth.session_invalid", { reason: "harness_verify_failed" });
+    return null;
+  }
 
   const state = loadHarnessState();
   const found = state.users.find((u) => u.id === userId);
@@ -60,7 +65,12 @@ export async function getAuthenticatedUser(): Promise<AuthUserSummary | null> {
 export async function requireAuthenticatedUser(): Promise<AuthUserSummary> {
   const user = await getAuthenticatedUser();
   if (!user) {
-    redirect("/login");
+    const cookieStore = await cookies();
+    const hasStaleCookie = Boolean(
+      cookieStore.get(FIREBASE_SESSION_COOKIE)?.value ||
+        cookieStore.get(LOCAL_SESSION_COOKIE)?.value
+    );
+    redirect(hasStaleCookie ? "/login?expired=1" : "/login");
   }
   return user;
 }

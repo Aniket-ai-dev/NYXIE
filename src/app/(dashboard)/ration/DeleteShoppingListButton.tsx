@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/primitives";
+import { apiMutate } from "@/lib/client/api";
 
 export function DeleteShoppingListButton({
   listId,
@@ -23,12 +24,11 @@ export function DeleteShoppingListButton({
     setError(null);
     setDeleting(true);
     try {
-      const res = await fetch(`/api/ration/lists/${listId}`, {
+      const res = await apiMutate(`/api/ration/lists/${listId}`, {
         method: "DELETE",
       });
       if (!res.ok) {
-        const json = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(json.error ?? "Failed to delete shopping list.");
+        throw new Error(res.error ?? "Failed to delete shopping list.");
       }
       setConfirming(false);
       if (redirectTo) {

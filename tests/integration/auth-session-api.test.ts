@@ -2,7 +2,11 @@
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FIREBASE_SESSION_COOKIE } from "@/lib/constants";
-import { clearRateLimitBuckets } from "@/lib/security/rate-limit";
+import {
+  checkRateLimit,
+  clearRateLimitBuckets,
+  setRateLimitStoreForTest,
+} from "@/lib/security/rate-limit";
 
 const mockIsFirebaseConfigured = vi.fn(() => true);
 const mockVerifyIdToken = vi.fn();
@@ -43,6 +47,8 @@ vi.mock("@/services/database/identity", () => ({
 
 vi.mock("@/lib/security/audit", () => ({
   recordAuditLog: (...args: unknown[]) => mockRecordAuditLog(...args),
+  recordSecurityEvent: vi.fn(),
+  hashIdentifier: (v: string) => v.slice(0, 16),
 }));
 
 import { POST as postAuthSession } from "@/app/api/auth/session/route";
@@ -50,6 +56,9 @@ import { POST as postAuthSession } from "@/app/api/auth/session/route";
 describe("POST /api/auth/session integration", () => {
   beforeEach(() => {
     clearRateLimitBuckets();
+    setRateLimitStoreForTest({
+      hit: async (key, limit, windowMs) => checkRateLimit(key, limit, windowMs),
+    });
     mockIsFirebaseConfigured.mockReturnValue(true);
     mockVerifyIdToken.mockReset();
     mockCreateSessionCookie.mockReset();
@@ -246,5 +255,21 @@ describe("POST /api/auth/session integration", () => {
       })
     );
     expect(throttled.status).toBe(429);
+  });
+
+  it("fails closed with 503 when rate limiter backend throws in Firebase mode", async () => {
+    setRateLimitStoreForTest({
+      hit: async () => {
+        throw new Error("backend unavailable");
+      },
+    });
+    const res = await postAuthSession(
+      new NextRequest("http://localhost:3000/api/auth/session", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ idToken: "valid-token-placeholder-0123456789" }),
+      })
+    );
+    expect(res.status).toBe(503);
   });
 });

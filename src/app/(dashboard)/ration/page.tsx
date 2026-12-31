@@ -115,7 +115,7 @@ export default async function RationOverviewPage() {
                     <div>
                       <Link
                         href={`/ration/lists/${list.id}`}
-                        className="text-lg font-extrabold hover:underline"
+                        className="inline-flex min-h-[44px] -my-2 items-center text-lg font-extrabold hover:underline"
                       >
                         {list.title}
                       </Link>
@@ -145,7 +145,7 @@ export default async function RationOverviewPage() {
                             ? `/ration/lists/${list.id}`
                             : `/ration/lists/${list.id}/confirm`
                         }
-                        className="text-xs font-extrabold underline decoration-2 decoration-[#F4D738] underline-offset-2"
+                        className="inline-flex min-h-[44px] items-center text-xs font-extrabold underline decoration-2 decoration-[#F4D738] underline-offset-2"
                       >
                         {list.status === "purchased"
                           ? "View Receipt"

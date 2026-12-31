@@ -20,6 +20,7 @@ import {
 import { requireAuthenticatedUser } from "@/services/auth/session";
 import { getUserIdentityBundle } from "@/services/database/identity";
 import { WalletQuickCreate } from "./WalletQuickCreate";
+import { WalletsListClient } from "./WalletsListClient";
 
 export default async function FinanceOverviewPage() {
   const user = await requireAuthenticatedUser();
@@ -181,30 +182,7 @@ export default async function FinanceOverviewPage() {
             </span>
           </div>
 
-          {wallets.length ? (
-            <ul className="space-y-2.5">
-              {wallets.map((w) => (
-                <li
-                  key={w.id}
-                  className="flex items-center justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-cream)]/65 px-4 py-3 text-sm"
-                >
-                  <div>
-                    <p className="font-medium">{w.name}</p>
-                    <p className="text-xs uppercase text-[var(--text-muted)]">
-                      {w.type} · {w.currency}
-                    </p>
-                  </div>
-                  <span className="font-semibold tabular-nums">
-                    {formatMinorCurrency(w.current_balance_minor, w.currency)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-sm text-[var(--text-secondary)]">
-              Add your first bank, UPI, or cash wallet below.
-            </p>
-          )}
+          <WalletsListClient wallets={wallets} />
 
           <div className="border-t border-[var(--border-subtle)] pt-4">
             <WalletQuickCreate currency={currency} />
@@ -218,7 +196,7 @@ export default async function FinanceOverviewPage() {
           <h2 className="text-xl font-extrabold">Recent Transactions</h2>
           <Link
             href="/finance/transactions"
-            className="text-sm font-extrabold underline decoration-2 decoration-[#F4D738] underline-offset-2"
+            className="inline-flex min-h-[44px] items-center text-sm font-extrabold underline decoration-2 decoration-[#F4D738] underline-offset-2"
           >
             View all transactions
           </Link>
@@ -235,7 +213,7 @@ export default async function FinanceOverviewPage() {
                   <div className="min-w-0">
                     <Link
                       href={`/finance/transactions/${tx.id}/edit`}
-                      className="font-bold hover:underline"
+                      className="inline-flex min-h-[44px] -my-2 items-center font-bold hover:underline"
                     >
                       {tx.merchant_or_title}
                     </Link>

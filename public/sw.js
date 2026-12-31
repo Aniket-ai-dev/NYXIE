@@ -1,5 +1,6 @@
 // First-party Service Worker for NYXIE (Turbopack-compatible)
-const CACHE_NAME = "nyxie-shell-v3";
+// Security invariant: NEVER cache authenticated HTML navigation responses.
+const CACHE_NAME = "nyxie-shell-v4";
 const SHELL_URLS = [
   "/offline",
   "/manifest.json",
@@ -11,10 +12,24 @@ const SHELL_URLS = [
   "/icons/apple-touch-icon.png",
 ];
 
+const PUBLIC_STATIC_EXACT = new Set([
+  "/offline",
+  "/manifest.json",
+  "/favicon.ico",
+]);
+
 function isDevLocalhost(url) {
   return (
     (url.hostname === "localhost" || url.hostname === "127.0.0.1") &&
     url.port === "3000"
+  );
+}
+
+function isApprovedStaticPath(pathname) {
+  return (
+    PUBLIC_STATIC_EXACT.has(pathname) ||
+    pathname.startsWith("/_next/static/") ||
+    pathname.startsWith("/icons/")
   );
 }
 
@@ -75,42 +90,39 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation requests: network-first with /offline fallback
+  // Navigation requests: network-first with /offline fallback ONLY.
+  // Never store authenticated HTML responses in Cache Storage.
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(async () => {
-          const cached = await caches.match(request);
-          return cached || (await caches.match("/offline"));
-        })
+      fetch(request).catch(async () => {
+        const offlineFallback = await caches.match("/offline");
+        return (
+          offlineFallback ||
+          new Response("You are offline.", {
+            status: 503,
+            headers: { "Content-Type": "text/plain; charset=utf-8" },
+          })
+        );
+      })
     );
     return;
   }
 
-  // Static assets: only cache-first outside localhost dev port 3000
-  if (
-    (url.pathname.startsWith("/_next/static/") ||
-      url.pathname.startsWith("/icons/")) &&
-    !isDevLocalhost(url)
-  ) {
+  // Approved public static assets only (skip localhost dev port 3000)
+  if (isApprovedStaticPath(url.pathname) && !isDevLocalhost(url)) {
     event.respondWith(
       caches.match(request).then(
         (cached) =>
           cached ||
-          fetch(request).then((res) => {
-            if (res.ok) {
-              const copy = res.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-            }
-            return res;
-          })
+          fetch(request)
+            .then((res) => {
+              if (res.ok && res.type === "basic") {
+                const copy = res.clone();
+                caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+              }
+              return res;
+            })
+            .catch(() => Response.error())
       )
     );
   }
@@ -134,10 +146,7 @@ self.addEventListener("push", (event) => {
             typeof parsed.title === "string" && parsed.title.trim()
               ? parsed.title.trim()
               : payload.title,
-          body:
-            typeof parsed.body === "string"
-              ? parsed.body
-              : payload.body,
+          body: typeof parsed.body === "string" ? parsed.body : payload.body,
           url: sanitizeTargetUrl(parsed.url),
           tag:
             typeof parsed.tag === "string" && parsed.tag.trim()

@@ -163,9 +163,45 @@ import type {
   AiProviderName,
   AiUndoSnapshot,
   AiUsageLogRow,
+  PendingAiMutationType,
   PendingConfirmationAction,
   SafeAiConnectionDTO,
 } from "./types";
+
+/**
+ * Server-enforced mandatory confirmation gate (FIX-004).
+ * Even if a user opts into `auto_apply_mutations: true` for low-risk edits,
+ * destructive, financial, and account/preference mutations ALWAYS require
+ * explicit user confirmation via POST /api/ai/confirm-action.
+ */
+export const ALWAYS_CONFIRM_AI_TOOLS: ReadonlySet<PendingAiMutationType> =
+  new Set<PendingAiMutationType>([
+    "delete_budget",
+    "delete_transaction",
+    "delete_routine",
+    "delete_routine_step",
+    "delete_task",
+    "delete_reminder",
+    "delete_habit",
+    "delete_goal",
+    "delete_product",
+    "delete_shopping_list",
+    "delete_shopping_list_item",
+    "delete_food_item",
+    "delete_meal",
+    "delete_meal_entry",
+    "delete_recurring_transaction",
+    "confirm_shopping_list_purchase",
+    "create_transaction",
+    "update_transaction",
+    "create_wallet",
+    "create_budget",
+    "update_budget",
+    "create_recurring_transaction",
+    "update_recurring_transaction",
+    "update_schedule_preferences",
+    "update_notification_preferences",
+  ]);
 
 function defaultAiPreferences(userId: string): AiPreferencesRow {
   const now = new Date().toISOString();
@@ -176,7 +212,7 @@ function defaultAiPreferences(userId: string): AiPreferencesRow {
     preferred_provider: "google",
     preferred_model_id: PROVIDER_MODEL_CATALOG.google.defaultModel,
     allow_insights_on_dashboard: false,
-    auto_apply_mutations: true,
+    auto_apply_mutations: false,
     created_at: now,
     updated_at: now,
   };
@@ -194,7 +230,7 @@ export async function getAiPreferences(
       const row = snap.data() as AiPreferencesRow;
       return {
         ...row,
-        auto_apply_mutations: row.auto_apply_mutations ?? true,
+        auto_apply_mutations: row.auto_apply_mutations ?? false,
       };
     }
     const def = defaultAiPreferences(userId);
@@ -210,7 +246,7 @@ export async function getAiPreferences(
   if (existing) {
     return {
       ...existing,
-      auto_apply_mutations: existing.auto_apply_mutations ?? true,
+      auto_apply_mutations: existing.auto_apply_mutations ?? false,
     };
   }
   return mutateHarnessCollection<AiPreferencesRow>(
@@ -275,7 +311,7 @@ export async function saveAiPreferences(
       user_id: userId,
       ...patch,
       auto_apply_mutations:
-        patch.auto_apply_mutations ?? existing?.auto_apply_mutations ?? true,
+        patch.auto_apply_mutations ?? existing?.auto_apply_mutations ?? false,
       created_at: existing?.created_at ?? now,
       updated_at: now,
     };
@@ -292,7 +328,7 @@ export async function saveAiPreferences(
           user_id: userId,
           ...patch,
           auto_apply_mutations:
-            patch.auto_apply_mutations ?? current?.auto_apply_mutations ?? true,
+            patch.auto_apply_mutations ?? current?.auto_apply_mutations ?? false,
           created_at: current?.created_at ?? now,
           updated_at: now,
         };
@@ -2829,7 +2865,7 @@ export async function runAssistantTurn(
   const cleanPrompt = sanitizePlainText(userPrompt, 4000);
   const effectiveMode: "auto" | "preview" =
     options?.executionMode ??
-    (prefs.auto_apply_mutations === false ? "preview" : "auto");
+    (prefs.auto_apply_mutations === true ? "auto" : "preview");
 
   const connection = prefs.ai_enabled
     ? await getRawConnectionForProvider(userId, prefs.preferred_provider)
@@ -2980,6 +3016,12 @@ export async function runAssistantTurn(
     if (effectiveMode === "auto" && pendingCollector.length > 0) {
       const appliedActions: PendingConfirmationAction[] = [];
       for (const act of pendingCollector) {
+        if (ALWAYS_CONFIRM_AI_TOOLS.has(act.toolName)) {
+          // Server-enforced mandatory confirmation gate for destructive,
+          // financial, and preference mutations regardless of UI mode.
+          appliedActions.push({ ...act, status: "pending" });
+          continue;
+        }
         try {
           const outcome = await executeSingleAiMutation(userId, act);
           for (const mod of outcome.autoEnabledModules) {
@@ -3003,15 +3045,18 @@ export async function runAssistantTurn(
       finalActions = appliedActions;
 
       const okCount = finalActions.filter((a) => a.status === "confirmed").length;
+      const pendingCount = finalActions.filter((a) => a.status === "pending").length;
       const failCount = finalActions.filter((a) => a.status === "failed").length;
       if (!responseText || engine === "local_parser") {
-        responseText = `Applied ${okCount} item(s) directly to your workspace${
-          failCount ? ` (${failCount} failed)` : ""
-        }.${
+        responseText = `Applied ${okCount} low-risk item(s)${
+          pendingCount
+            ? `, queued ${pendingCount} financial/destructive/preference action(s) for explicit confirmation`
+            : ""
+        }${failCount ? ` (${failCount} failed)` : ""}.${
           autoEnabledSet.size > 0
             ? ` Auto-enabled module(s): ${Array.from(autoEnabledSet).join(", ")}.`
             : ""
-        } You can open any item below or click Undo All to roll back.`;
+        } You can review pending cards or click Undo All to roll back.`;
       }
     } else if (!responseText) {
       responseText = pendingCollector.length
@@ -3133,11 +3178,18 @@ export async function confirmOrDiscardAiAction(
       enabledArr
     );
 
-    const first = nextPending[0]!;
+    const first = nextPending[0];
+    if (!first) {
+      throw new AppHttpError(
+        "No pending actions found for this message.",
+        400,
+        "NO_PENDING_ACTIONS"
+      );
+    }
     return {
       action: first,
       actions: nextPending,
-      createdId: first?.resultEntityId,
+      createdId: first.resultEntityId,
       autoEnabledModules: enabledArr,
     };
   }

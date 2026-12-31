@@ -10,27 +10,163 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    // Append-only audit logs: owner may read or create, never update/delete from clients
+    // All mutations in NYXIE execute server-side via Firebase Admin SDK (which
+    // bypasses client Security Rules and enforces atomic transactions, integer
+    // minor-unit math, idempotency, ownership binding, and audit trails).
+    //
+    // IMPORTANT: Firestore evaluates matching rules with logical OR. No broad
+    // recursive wildcard (`/{document=**}`) is granted under `/users/{userId}`
+    // so server-only collections (`audit_logs`, `_idempotency`, `ai_connections`,
+    // `ai_usage_logs`, `push_subscriptions`) can never be bypassed by an
+    // overlapping rule.
+
+    // Server-only secret/internal subcollections: zero direct client access.
+    match /users/{userId}/_idempotency/{docId} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId}/ai_connections/{docId} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId}/push_subscriptions/{docId} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId}/ai_usage_logs/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+
+    // Append-only audit logs: owner read-only; mutations strictly server-side.
     match /users/{userId}/audit_logs/{logId} {
-      allow read, create: if isOwner(userId);
-      allow update, delete: if false;
+      allow read: if isOwner(userId);
+      allow create, update, delete: if false;
     }
 
-    // All user-owned subcollections (meta, wallets, budgets, transactions, ration, tasks, routines, reminders,
-    // notification_history, ai_connections, ai_conversations, ai_messages, ai_usage_logs,
-    // food_items, meals, meal_entries, nutrition_logs, habits, habit_logs, goals, goal_milestones, _idempotency)
-    match /users/{userId}/{document=**} {
-      allow read, write: if isOwner(userId);
+    // Explicit allowlist of owner read-only user metadata documents.
+    match /users/{userId}/meta/{metaKey} {
+      allow read: if isOwner(userId)
+        && metaKey in [
+          'profile',
+          'preferences',
+          'settings',
+          'notification_preferences',
+          'ai_preferences',
+          'nutrition_goals'
+        ];
+      allow write: if false;
     }
 
-    // Top-level notification_jobs for minute-level server scheduler polling
+    // Explicit allowlist of owner read-only domain collections (zero client writes).
+    match /users/{userId}/wallets/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/budgets/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/budget_categories/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/transactions/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/recurring_transactions/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/products/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/product_prices/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/shopping_lists/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/shopping_list_items/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/tasks/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/routines/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/routine_items/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/reminders/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/notification_history/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/ai_conversations/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/ai_messages/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/food_items/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/meals/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/meal_entries/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/nutrition_logs/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/habits/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/habit_logs/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/goals/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/goal_milestones/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+
+    // Top-level server-only rate limits and notification scheduler queue.
+    match /_rate_limits/{bucketId} {
+      allow read, write: if false;
+    }
+
     match /notification_jobs/{jobId} {
       allow read: if isSignedIn() && resource.data.user_id == request.auth.uid;
-      allow create: if isSignedIn() && request.resource.data.user_id == request.auth.uid;
-      allow update, delete: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow write: if false;
     }
 
-    // Default deny everything else
+    // Default deny everything else.
     match /{document=**} {
       allow read, write: if false;
     }

@@ -11,6 +11,7 @@ import { AppHttpError, sanitizePlainText } from "@/lib/security/sanitize";
 import {
   addShoppingListItem,
   createShoppingList,
+  getShoppingListDetail,
 } from "@/modules/ration/service";
 import {
   getHarnessCollection,
@@ -726,7 +727,19 @@ export async function pushMealIngredientsToShoppingList(
   }
 
   let targetListId = input.shopping_list_id;
-  if (!targetListId) {
+  if (targetListId) {
+    const existingDetail = await getShoppingListDetail(userId, targetListId);
+    if (!existingDetail) {
+      throw new AppHttpError("Shopping list not found.", 404, "NOT_FOUND");
+    }
+    if (existingDetail.list.status === "purchased") {
+      throw new AppHttpError(
+        "Cannot add meal ingredients to a locked purchased list.",
+        409,
+        "LIST_LOCKED"
+      );
+    }
+  } else {
     const created = await createShoppingList(userId, {
       title: input.new_list_title ?? `Groceries: ${meal.title}`,
       list_type: "custom",

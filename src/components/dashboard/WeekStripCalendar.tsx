@@ -39,18 +39,40 @@ export function WeekStripCalendar({
   return (
     <div
       aria-label="Week calendar strip"
-      className="flex items-center justify-between gap-1 rounded-[18px] border-2 border-[var(--border-ink)] bg-[var(--surface-card)] px-1.5 py-2.5 shadow-[3px_3px_0_var(--shadow-ink)] sm:px-3"
+      className="flex flex-col gap-1.5 rounded-[18px] border-2 border-[var(--border-ink)] bg-[var(--surface-card)] px-1.5 py-2 shadow-[3px_3px_0_var(--shadow-ink)] sm:flex-row sm:items-center sm:justify-between sm:gap-1 sm:px-3 sm:py-2.5"
     >
+      <div className="flex items-center justify-between sm:hidden">
+        <button
+          type="button"
+          aria-label="Previous week"
+          onClick={() => onSelectDay(addDaysUtc(selectedDay, -7))}
+          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] hover:bg-[var(--bg-cream)] cursor-pointer"
+        >
+          <ChevronLeft className="h-4 w-4 stroke-[2.5]" />
+        </button>
+        <span className="text-xs font-extrabold uppercase tracking-wide text-[var(--text-muted)]">
+          Week of {weekDates[0]}
+        </span>
+        <button
+          type="button"
+          aria-label="Next week"
+          onClick={() => onSelectDay(addDaysUtc(selectedDay, 7))}
+          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] hover:bg-[var(--bg-cream)] cursor-pointer"
+        >
+          <ChevronRight className="h-4 w-4 stroke-[2.5]" />
+        </button>
+      </div>
+
       <button
         type="button"
         aria-label="Previous week"
         onClick={() => onSelectDay(addDaysUtc(selectedDay, -7))}
-        className="inline-flex h-10 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] hover:bg-[var(--bg-cream)] cursor-pointer sm:w-9"
+        className="hidden h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] hover:bg-[var(--bg-cream)] cursor-pointer sm:inline-flex"
       >
         <ChevronLeft className="h-4 w-4 stroke-[2.5]" />
       </button>
 
-      <div className="grid flex-1 grid-cols-7 gap-0.5 text-center sm:gap-1.5">
+      <div className="grid w-full flex-1 grid-cols-7 gap-0.5 text-center sm:gap-1.5">
         {weekDates.map((dateStr, idx) => {
           const isSelected = dateStr === selectedDay;
           const isToday = dateStr === todayLocal;
@@ -65,7 +87,7 @@ export function WeekStripCalendar({
               onClick={() => onSelectDay(dateStr)}
               aria-pressed={isSelected}
               aria-label={`Select ${dateStr}`}
-              className="flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-xl py-1 transition-colors hover:bg-[var(--bg-cream)]/80 cursor-pointer"
+              className="flex min-h-[54px] min-w-[44px] w-full flex-col items-center justify-center gap-1 rounded-xl py-1 transition-colors hover:bg-[var(--bg-cream)]/80 cursor-pointer"
             >
               <span
                 className={cn(
@@ -107,7 +129,7 @@ export function WeekStripCalendar({
         type="button"
         aria-label="Next week"
         onClick={() => onSelectDay(addDaysUtc(selectedDay, 7))}
-        className="inline-flex h-10 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] hover:bg-[var(--bg-cream)] cursor-pointer sm:w-9"
+        className="hidden h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] hover:bg-[var(--bg-cream)] cursor-pointer sm:inline-flex"
       >
         <ChevronRight className="h-4 w-4 stroke-[2.5]" />
       </button>

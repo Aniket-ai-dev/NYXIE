@@ -12,6 +12,7 @@ import {
   Select,
   StatusBanner,
 } from "@/components/ui/primitives";
+import { apiMutate } from "@/lib/client/api";
 import {
   formatUtcInUserTz,
   getLocalDateKey,
@@ -94,30 +95,43 @@ export function RemindersClient({
   }
 
   async function snooze(rem: ReminderRow, minutes: number) {
+    setError(null);
     const target = computeReminderSnoozeIso(minutes);
-    await fetch(`/api/reminders/${rem.id}`, {
+    const res = await apiMutate(`/api/reminders/${rem.id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+      body: {
         status: "snoozed",
         snoozed_until: target,
         remind_at: target,
-      }),
+      },
     });
+    if (!res.ok) {
+      setError(res.error ?? "Could not snooze reminder.");
+      return;
+    }
     router.refresh();
   }
 
   async function dismiss(rem: ReminderRow) {
-    await fetch(`/api/reminders/${rem.id}`, {
+    setError(null);
+    const res = await apiMutate(`/api/reminders/${rem.id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "dismissed" }),
+      body: { status: "dismissed" },
     });
+    if (!res.ok) {
+      setError(res.error ?? "Could not dismiss reminder.");
+      return;
+    }
     router.refresh();
   }
 
   async function remove(id: string) {
-    await fetch(`/api/reminders/${id}`, { method: "DELETE" });
+    setError(null);
+    const res = await apiMutate(`/api/reminders/${id}`, { method: "DELETE" });
+    if (!res.ok) {
+      setError(res.error ?? "Could not delete reminder.");
+      return;
+    }
     router.refresh();
   }
 

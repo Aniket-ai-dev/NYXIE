@@ -12,9 +12,22 @@ export function isValidIanaTimezone(tz: string): boolean {
   }
 }
 
+const LEGACY_TZ_MAP: Readonly<Record<string, string>> = {
+  "Asia/Calcutta": "Asia/Kolkata",
+  "Asia/Saigon": "Asia/Ho_Chi_Minh",
+  "Asia/Katmandu": "Asia/Kathmandu",
+  "Asia/Rangoon": "Asia/Yangon",
+  "Europe/Kiev": "Europe/Kyiv",
+  "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
+  "Atlantic/Faeroe": "Atlantic/Faroe",
+  "Africa/Asmera": "Africa/Asmara",
+};
+
 export function resolveTimezone(tz?: string | null): string {
   const trimmed = tz?.trim();
-  if (trimmed && isValidIanaTimezone(trimmed)) return trimmed;
+  if (!trimmed) return APP_CONFIG.defaultTimezone;
+  const canonical = LEGACY_TZ_MAP[trimmed] ?? trimmed;
+  if (isValidIanaTimezone(canonical)) return canonical;
   return APP_CONFIG.defaultTimezone;
 }
 

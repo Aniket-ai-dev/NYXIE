@@ -12,6 +12,7 @@ import {
   Select,
   StatusBanner,
 } from "@/components/ui/primitives";
+import { apiMutate } from "@/lib/client/api";
 import type { MealRow, MealSlot } from "@/modules/nutrition/types";
 import type { ShoppingListRow } from "@/modules/ration/types";
 
@@ -31,9 +32,13 @@ export function MealPlannerClient({
   const [ingredientsText, setIngredientsText] = useState(
     "Rice:250:g, Toor Dal:100:g"
   );
-  const [targetListId, setTargetListId] = useState(shoppingLists[0]?.id ?? "");
+  const activeLists = shoppingLists.filter((l) => l.status !== "purchased");
+  const [targetListId, setTargetListId] = useState(activeLists[0]?.id ?? "");
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusTone, setStatusTone] = useState<"error" | "success" | "info">(
+    "info"
+  );
 
   async function handleCreateMeal(e: React.FormEvent) {
     e.preventDefault();
@@ -53,25 +58,24 @@ export function MealPlannerClient({
           };
         });
 
-      const res = await fetch("/api/nutrition/meals", {
+      const res = await apiMutate("/api/nutrition/meals", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": crypto.randomUUID(),
-        },
-        body: JSON.stringify({
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: {
           title,
           meal_slot: slot,
           planned_date_local: plannedDate,
           notes: "",
           ingredients_json: parsedIngredients,
-        }),
+        },
       });
-      if (!res.ok) throw new Error("Failed to save meal plan.");
+      if (!res.ok) throw new Error(res.error ?? "Failed to save meal plan.");
       setTitle("");
+      setStatusTone("success");
       setStatusMsg("Meal added to planner.");
       router.refresh();
     } catch (err) {
+      setStatusTone("error");
       setStatusMsg(err instanceof Error ? err.message : "Could not add meal.");
     } finally {
       setSaving(false);
@@ -80,24 +84,24 @@ export function MealPlannerClient({
 
   async function pushToGrocery(mealId: string) {
     setStatusMsg(null);
-    const res = await fetch("/api/nutrition/to-shopping-list", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        meal_id: mealId,
-        ...(targetListId ? { shopping_list_id: targetListId } : {}),
-      }),
-    });
-    const json = (await res.json()) as {
-      addedCount?: number;
-      error?: string;
-    };
+    const res = await apiMutate<{ addedCount?: number }>(
+      "/api/nutrition/to-shopping-list",
+      {
+        method: "POST",
+        body: {
+          meal_id: mealId,
+          ...(targetListId ? { shopping_list_id: targetListId } : {}),
+        },
+      }
+    );
     if (!res.ok) {
-      setStatusMsg(json.error ?? "Failed to push ingredients.");
+      setStatusTone("error");
+      setStatusMsg(res.error ?? "Failed to push ingredients.");
       return;
     }
+    setStatusTone("success");
     setStatusMsg(
-      `Added ${json.addedCount ?? 0} ingredient(s) to your shopping list without altering your budget.`
+      `Added ${res.data?.addedCount ?? 0} ingredient(s) to your shopping list without altering your budget.`
     );
     router.refresh();
   }
@@ -107,7 +111,7 @@ export function MealPlannerClient({
       <EditorialCard>
         <h2 className="text-lg font-semibold">Plan a Meal</h2>
         <form onSubmit={handleCreateMeal} className="mt-4 space-y-4">
-          {statusMsg ? <StatusBanner tone="info" message={statusMsg} /> : null}
+          {statusMsg ? <StatusBanner tone={statusTone} message={statusMsg} /> : null}
           <div className="grid gap-4 sm:grid-cols-3">
             <div>
               <Label htmlFor="meal-title">Meal Name</Label>
@@ -173,7 +177,7 @@ export function MealPlannerClient({
             className="min-h-[40px] rounded-xl border-2 border-[#111111] bg-[var(--input-bg)] px-3 text-base sm:text-xs font-semibold text-[var(--text-primary)]"
           >
             <option value="">Create new grocery list</option>
-            {shoppingLists.map((l) => (
+            {activeLists.map((l) => (
               <option key={l.id} value={l.id}>
                 {l.title}
               </option>

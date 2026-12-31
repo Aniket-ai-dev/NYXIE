@@ -6,13 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetHarnessState, getHarnessCollection } from "@/services/database/harness";
 
 const mockSendNotification = vi.hoisted(() => vi.fn());
-vi.mock("web-push", () => ({
-  sendNotification: mockSendNotification,
-}));
 
 import {
   getVapidStatus,
   sendWebPushNotification,
+  setPushTransportForTest,
 } from "@/modules/notifications/push";
 import {
   computeNextQuietExitUtc,
@@ -61,9 +59,11 @@ describe("Notifications scheduler, quiet hours, and deduplication", () => {
   beforeEach(() => {
     resetHarnessState();
     mockSendNotification.mockReset();
+    setPushTransportForTest(mockSendNotification);
   });
 
   afterEach(() => {
+    setPushTransportForTest(null);
     vi.unstubAllEnvs();
   });
 
@@ -362,7 +362,7 @@ describe("Notifications scheduler, quiet hours, and deduplication", () => {
     const swPath = path.join(process.cwd(), "public", "sw.js");
     const source = fs.readFileSync(swPath, "utf8");
     expect(() => new Function(source)).not.toThrow();
-    expect(source).toContain('CACHE_NAME = "nyxie-shell-v3"');
+    expect(source).toContain('CACHE_NAME = "nyxie-shell-v4"');
     expect(source).toContain("event.data.text()");
     expect(source).toContain("renotify: true");
     expect(source).toContain("sanitizeTargetUrl");

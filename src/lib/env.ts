@@ -118,8 +118,9 @@ export function getServerEnv() {
 
 export function isFirebaseConfigured(): boolean {
   if (
-    process.env.E2E_LOCAL_HARNESS === "1" ||
-    process.env.VITEST === "true"
+    process.env.VITEST === "true" ||
+    (process.env.E2E_LOCAL_HARNESS === "1" &&
+      process.env.VERCEL_ENV !== "production")
   ) {
     return false;
   }
@@ -137,6 +138,8 @@ export function isFirebaseConfigured(): boolean {
 }
 
 export function isLocalHarnessAllowed(): boolean {
+  // Never permit local harness mode in deployed production environments (FIX-020).
+  if (process.env.VERCEL_ENV === "production") return false;
   if (isFirebaseConfigured()) return false;
   return (
     process.env.NODE_ENV !== "production" ||

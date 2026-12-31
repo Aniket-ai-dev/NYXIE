@@ -31,6 +31,7 @@ import {
   StripedProgressBar,
   type PastelTone,
 } from "@/components/ui/primitives";
+import { apiMutate } from "@/lib/client/api";
 import { localDateTimeToUtcIso } from "@/lib/date";
 import { cn } from "@/lib/utils";
 import type { TaskChecklistItem, TaskColorTag } from "@/modules/routine/types";
@@ -137,6 +138,7 @@ export function TimelineCanvas({
   const [newColor, setNewColor] = useState<TaskColorTag>("lavender");
   const [newSaving, setNewSaving] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const weekDays = useMemo(() => {
     return Array.from({ length: 5 }, (_, idx) => addDaysToIsoDate(anchorDate, idx - 1));
@@ -195,43 +197,56 @@ export function TimelineCanvas({
     nextStatus: "completed" | "todo" | "archived"
   ) {
     setActiveActionItem(null);
+    setErrorMsg(null);
     if (item.kind !== "task") return;
-    await fetch(`/api/tasks/${item.sourceId}`, {
+    const res = await apiMutate(`/api/tasks/${item.sourceId}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: nextStatus }),
+      body: { status: nextStatus },
     });
+    if (!res.ok) {
+      setErrorMsg(res.error ?? "Could not update task.");
+      return;
+    }
     router.refresh();
   }
 
   async function handleDeleteTask(item: TimelineItem) {
     setActiveActionItem(null);
+    setErrorMsg(null);
     if (item.kind !== "task") return;
-    await fetch(`/api/tasks/${item.sourceId}`, { method: "DELETE" });
+    const res = await apiMutate(`/api/tasks/${item.sourceId}`, {
+      method: "DELETE",
+    });
+    if (!res.ok) {
+      setErrorMsg(res.error ?? "Could not delete task.");
+      return;
+    }
     router.refresh();
   }
 
   async function handleSetReminder(item: TimelineItem) {
     setActiveActionItem(null);
+    setErrorMsg(null);
     const remindAt = localDateTimeToUtcIso(
       item.localDate,
       item.startTime || "09:00",
       timezone
     );
-    await fetch("/api/reminders", {
+    const res = await apiMutate("/api/reminders", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Idempotency-Key": crypto.randomUUID(),
-      },
-      body: JSON.stringify({
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+      body: {
         title: `Reminder: ${item.title}`,
         notes: "",
         category: item.kind === "bill" ? "bill" : "task",
         remind_at: remindAt,
         timezone,
-      }),
+      },
     });
+    if (!res.ok) {
+      setErrorMsg(res.error ?? "Could not schedule reminder.");
+      return;
+    }
     setFeedbackMsg(`Reminder scheduled for ${item.title}.`);
     router.refresh();
   }
@@ -241,30 +256,32 @@ export function TimelineCanvas({
     step: TaskChecklistItem
   ) {
     if (item.kind !== "task" || !item.checklist) return;
+    setErrorMsg(null);
     const nextChecklist = item.checklist.map((c) =>
       c.id === step.id ? { ...c, done: !c.done } : c
     );
-    await fetch(`/api/tasks/${item.sourceId}`, {
+    const res = await apiMutate(`/api/tasks/${item.sourceId}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ checklist: nextChecklist }),
+      body: { checklist: nextChecklist },
     });
+    if (!res.ok) {
+      setErrorMsg(res.error ?? "Could not update checklist.");
+      return;
+    }
     router.refresh();
   }
 
   async function handleQuickCreateTask(e: React.FormEvent) {
     e.preventDefault();
-    if (!newTitle.trim()) return;
+    if (!newTitle.trim() || newSaving) return;
     setNewSaving(true);
+    setErrorMsg(null);
     try {
       const dueAtUtc = localDateTimeToUtcIso(newDate, newTime || "10:00", timezone);
-      const res = await fetch("/api/tasks", {
+      const res = await apiMutate("/api/tasks", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": crypto.randomUUID(),
-        },
-        body: JSON.stringify({
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: {
           title: newTitle.trim(),
           notes: "",
           category: "Personal",
@@ -274,14 +291,16 @@ export function TimelineCanvas({
           estimated_minutes: Number(newMins) || 45,
           timezone,
           color_tag: newColor,
-        }),
+        },
       });
-      if (res.ok) {
-        setNewTitle("");
-        setQuickTaskOpen(false);
-        setFeedbackMsg("Task added to timeline.");
-        router.refresh();
+      if (!res.ok) {
+        setErrorMsg(res.error ?? "Could not create task.");
+        return;
       }
+      setNewTitle("");
+      setQuickTaskOpen(false);
+      setFeedbackMsg("Task added to timeline.");
+      router.refresh();
     } finally {
       setNewSaving(false);
     }
@@ -463,6 +482,23 @@ export function TimelineCanvas({
               );
             })}
           </div>
+
+          {errorMsg ? (
+            <div
+              role="alert"
+              className="flex items-center justify-between rounded-xl border-2 border-[#111111] bg-[#FFC0CB] px-3.5 py-2 text-xs font-bold text-[#111111] shadow-[2px_2px_0_#111111]"
+            >
+              <span>{errorMsg}</span>
+              <button
+                type="button"
+                onClick={() => setErrorMsg(null)}
+                aria-label="Dismiss error"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/10 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : null}
 
           {feedbackMsg ? (
             <div className="flex items-center justify-between rounded-xl border-2 border-[#111111] bg-[#BAFCA2] px-3.5 py-2 text-xs font-bold text-[#111111] shadow-[2px_2px_0_#111111]">
@@ -918,8 +954,9 @@ export function TimelineCanvas({
               )}
             </div>
 
-            {/* Desktop 5-Column Hourly Timeline Grid (>= md) */}
-            <div className="hidden md:grid md:grid-cols-[52px_repeat(5,minmax(0,1fr))] gap-2.5">
+            {/* Desktop 5-Column Hourly Timeline Grid (>= md) with min-width scroll safety (FIX-028) */}
+            <div className="hidden md:block overflow-x-auto pb-1">
+              <div className="grid min-w-[960px] grid-cols-[54px_repeat(5,minmax(176px,1fr))] gap-2.5">
               {/* Time Gutter */}
               <div className="pt-12 space-y-8 text-[11px] font-bold tabular-nums text-[var(--text-muted)]">
                 {timeLabels.map((t) => (
@@ -998,6 +1035,7 @@ export function TimelineCanvas({
                   </div>
                 );
               })}
+              </div>
             </div>
           </div>
         )}
@@ -1223,24 +1261,24 @@ function TimelinePastelCard({
   return (
     <div
       className={cn(
-        "relative rounded-[18px] border-2 border-[#111111] p-3.5 shadow-[2px_3px_0_#111111] transition-transform hover:-translate-y-0.5",
+        "relative rounded-[18px] border-2 border-[#111111] p-3 shadow-[2px_3px_0_#111111] transition-transform hover:-translate-y-0.5",
         palette.bg,
         item.status === "completed" && "opacity-75"
       )}
     >
       {/* Header Row */}
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
+      <div className="flex items-start justify-between gap-1.5">
+        <div className="min-w-0 flex-1">
           <Link
             href={item.href}
             className={cn(
-              "block text-sm font-extrabold leading-snug hover:underline line-clamp-2",
+              "block text-[13px] font-extrabold leading-snug hover:underline line-clamp-2",
               item.status === "completed" && "line-through"
             )}
           >
             {item.title}
           </Link>
-          <p className="mt-0.5 text-[11px] font-bold opacity-80 tabular-nums">
+          <p className="mt-0.5 text-[11px] font-bold opacity-80 tabular-nums whitespace-nowrap">
             {item.startTime} – {item.endTime}
           </p>
         </div>

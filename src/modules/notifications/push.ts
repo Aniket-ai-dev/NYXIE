@@ -1,5 +1,15 @@
 import crypto from "node:crypto";
-import { sendNotification } from "web-push";
+import https from "node:https";
+import {
+  generateRequestDetails,
+  type RequestDetails,
+  type SendResult,
+} from "web-push";
+import {
+  assertSafePushEndpointResolved,
+  createSsrfSafePushAgent,
+  isAllowedPushEndpointUrl,
+} from "@/lib/security/push-url";
 import { getServerEnv } from "@/lib/env";
 import type { PushSubscriptionRow } from "./types";
 
@@ -35,6 +45,109 @@ export interface WebPushSendResult {
   endpointHost: string;
   errorCode?: WebPushErrorCode;
   error?: string;
+}
+
+export const MAX_PUSH_RESPONSE_BYTES = 65_536; // 64 KiB hard cap
+
+export type PushTransportFn = (
+  requestDetails: RequestDetails,
+  agent: https.Agent,
+  timeoutMs: number
+) => Promise<Pick<SendResult, "statusCode" | "body">>;
+
+let overridePushTransport: PushTransportFn | null = null;
+
+export function setPushTransportForTest(fn: PushTransportFn | null): void {
+  overridePushTransport = fn;
+}
+
+/**
+ * Bounded, SSRF-safe HTTPS transport replacing `web-push.sendNotification()` so:
+ *  - `options.agent` (connection-time DNS validation) is ALWAYS enforced
+ *  - `proxy` / `HTTPS_PROXY` / `HTTP_PROXY` are never used
+ *  - HTTP 3xx redirects are never followed
+ *  - Upstream response bodies are destroyed immediately if > 64 KiB
+ */
+export function sendBoundedPushHttpsRequest(
+  requestDetails: RequestDetails,
+  agent: https.Agent,
+  timeoutMs: number,
+  maxBytes = MAX_PUSH_RESPONSE_BYTES
+): Promise<Pick<SendResult, "statusCode" | "body">> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(requestDetails.endpoint);
+    const req = https.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port ? Number(parsed.port) : 443,
+        path: parsed.pathname + parsed.search,
+        method: requestDetails.method,
+        headers: requestDetails.headers,
+        agent,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        let settled = false;
+
+        res.on("data", (chunk: Buffer | string) => {
+          if (settled) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.length;
+          if (totalBytes > maxBytes) {
+            settled = true;
+            res.destroy();
+            req.destroy();
+            reject(
+              Object.assign(
+                new Error(`Push response exceeded ${maxBytes} byte limit.`),
+                { statusCode: res.statusCode ?? 0 }
+              )
+            );
+            return;
+          }
+          chunks.push(buf);
+        });
+
+        res.on("error", (err) => {
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        });
+
+        res.on("end", () => {
+          if (settled) return;
+          settled = true;
+          const statusCode = res.statusCode ?? 0;
+          const body = Buffer.concat(chunks).toString("utf8");
+          if (statusCode < 200 || statusCode > 299) {
+            reject(
+              Object.assign(new Error(`Unexpected push status HTTP ${statusCode}.`), {
+                statusCode,
+                body,
+              })
+            );
+          } else {
+            resolve({ statusCode, body });
+          }
+        });
+      }
+    );
+
+    req.on("timeout", () => {
+      req.destroy(new Error("Socket timeout"));
+    });
+    req.on("error", (err) => {
+      reject(err);
+    });
+
+    if (requestDetails.body) {
+      req.write(requestDetails.body);
+    }
+    req.end();
+  });
 }
 
 const BASE64URL_UNPADDED_RE = /^[A-Za-z0-9_-]+$/;
@@ -231,33 +344,38 @@ export async function sendWebPushNotification(
     };
   }
 
-  try {
-    const parsedEndpoint = new URL(subscription.endpoint);
-    if (parsedEndpoint.protocol !== "https:") {
-      return {
-        delivered: false,
-        gone: false,
-        statusCode: 0,
-        endpointHost,
-        errorCode: "INVALID_SUBSCRIPTION",
-        error: "Push subscription endpoint must use HTTPS.",
-      };
-    }
-  } catch {
+  if (!isAllowedPushEndpointUrl(subscription.endpoint)) {
     return {
       delivered: false,
       gone: false,
       statusCode: 0,
       endpointHost,
       errorCode: "INVALID_SUBSCRIPTION",
-      error: "Push subscription endpoint URL is invalid.",
+      error: "Push subscription endpoint is not an approved Web Push provider.",
+    };
+  }
+
+  try {
+    await assertSafePushEndpointResolved(subscription.endpoint);
+  } catch (err) {
+    return {
+      delivered: false,
+      gone: false,
+      statusCode: 0,
+      endpointHost,
+      errorCode: "INVALID_SUBSCRIPTION",
+      error:
+        err instanceof Error
+          ? err.message
+          : "Push subscription endpoint failed SSRF validation.",
     };
   }
 
   const { vapidPrivateKey, vapidSubject } = getServerEnv();
+  const safeAgent = createSsrfSafePushAgent();
 
   try {
-    const res = await sendNotification(
+    const requestDetails = generateRequestDetails(
       {
         endpoint: subscription.endpoint,
         keys: {
@@ -282,11 +400,29 @@ export async function sendWebPushNotification(
         timeout: options?.timeoutMs ?? 10_000,
       }
     );
+    const transport = overridePushTransport ?? sendBoundedPushHttpsRequest;
+    const res = await transport(
+      requestDetails,
+      safeAgent,
+      options?.timeoutMs ?? 10_000
+    );
 
     const statusCode =
       typeof res === "object" && res !== null && "statusCode" in res
         ? Number((res as { statusCode: number }).statusCode)
         : 201;
+
+    // Treat any 3xx redirect response as rejected rather than following it
+    if (statusCode >= 300 && statusCode < 400) {
+      return {
+        delivered: false,
+        gone: false,
+        statusCode,
+        endpointHost,
+        errorCode: "PUSH_FAILED",
+        error: `Push redirect rejected (HTTP ${statusCode}).`,
+      };
+    }
 
     console.info("[web-push] Delivered", { endpointHost, statusCode });
     return {

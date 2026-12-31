@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { requireApiContext } from "@/lib/security/api-guard";
 import { toSafeErrorResponse } from "@/lib/security/sanitize";
 import {
@@ -7,8 +8,13 @@ import {
 } from "@/modules/goals/schema";
 import {
   addGoalMilestone,
+  deleteGoalMilestone,
   toggleGoalMilestone,
 } from "@/modules/goals/service";
+
+const deleteMilestoneSchema = z.object({
+  milestoneId: z.string().uuid(),
+});
 
 export async function POST(
   request: NextRequest,
@@ -42,6 +48,30 @@ export async function PATCH(
       parsed.is_completed
     );
     return NextResponse.json({ milestone });
+  } catch (error) {
+    return toSafeErrorResponse(error);
+  }
+}
+
+export async function DELETE(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { user } = await requireApiContext(request, {
+      rateLimitKey: "goals:milestone:delete",
+      limit: 60,
+    });
+    const { id } = await context.params;
+    const url = new URL(request.url);
+    let rawId: unknown = url.searchParams.get("milestoneId");
+    if (!rawId) {
+      const body = await request.json();
+      rawId = (body as { milestoneId?: unknown })?.milestoneId;
+    }
+    const parsed = deleteMilestoneSchema.parse({ milestoneId: rawId });
+    await deleteGoalMilestone(user.id, id, parsed.milestoneId);
+    return NextResponse.json({ deleted: true });
   } catch (error) {
     return toSafeErrorResponse(error);
   }

@@ -2,18 +2,23 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
   FIREBASE_SESSION_COOKIE,
+  LOCAL_SESSION_COOKIE,
   SESSION_DURATION_MS,
 } from "@/lib/constants";
-import { isFirebaseConfigured } from "@/lib/env";
+import { isFirebaseConfigured, isLocalHarnessAllowed } from "@/lib/env";
 import { getAdminAuth } from "@/lib/firebase/admin";
-import { recordAuditLog } from "@/lib/security/audit";
+import { recordAuditLog, recordSecurityEvent } from "@/lib/security/audit";
+import { getTrustedClientIp } from "@/lib/security/client-ip";
 import { verifySameOriginRequest } from "@/lib/security/csrf";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import { checkRateLimitAsync } from "@/lib/security/rate-limit";
 import {
   AppHttpError,
   sanitizePlainText,
   toSafeErrorResponse,
 } from "@/lib/security/sanitize";
+import {
+  revokeHarnessSessionToken,
+} from "@/services/database/harness";
 import { ensureFirebaseUserIdentity } from "@/services/database/identity";
 
 const MAX_AUTH_AGE_SECONDS = 15 * 60;
@@ -22,19 +27,21 @@ const sessionBodySchema = z.object({
   idToken: z.string().trim().min(20).max(8192),
 });
 
-function getClientIp(request: NextRequest): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
-  }
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  return realIp || "local";
+function isHttpsRequest(request: NextRequest): boolean {
+  const proto = request.headers.get("x-forwarded-proto");
+  if (proto) return proto.split(",")[0]?.trim() === "https";
+  return new URL(request.url).protocol === "https:";
 }
 
 export async function POST(request: NextRequest) {
+  const clientIp = getTrustedClientIp(request);
   try {
     if (!verifySameOriginRequest(request)) {
+      recordSecurityEvent("csrf.blocked", {
+        method: "POST",
+        path: "/api/auth/session",
+        ip: clientIp,
+      });
       throw new AppHttpError(
         "Cross-origin request blocked.",
         403,
@@ -42,13 +49,28 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const clientIp = getClientIp(request);
-    const rate = checkRateLimit(`auth:session:${clientIp}`, 20, 60_000);
+    const rate = await checkRateLimitAsync(
+      `auth:session:${clientIp}`,
+      20,
+      60_000
+    );
+    if (rate.unavailable) {
+      throw new AppHttpError(
+        "Service temporarily unavailable.",
+        503,
+        "RATE_LIMIT_UNAVAILABLE"
+      );
+    }
     if (!rate.allowed) {
+      recordSecurityEvent("rate_limit.exceeded", {
+        key: "auth:session",
+        ip: clientIp,
+      });
       throw new AppHttpError(
         "Too many authentication attempts. Try again shortly.",
         429,
-        "RATE_LIMITED"
+        "RATE_LIMITED",
+        rate.retryAfterSeconds
       );
     }
 
@@ -82,6 +104,10 @@ export async function POST(request: NextRequest) {
       .verifyIdToken(parsed.idToken, true)
       .catch(() => null);
     if (!decoded) {
+      recordSecurityEvent("auth.session_token_rejected", {
+        ip: clientIp,
+        reason: "invalid_id_token",
+      });
       throw new AppHttpError(
         "Invalid or expired authentication token.",
         401,
@@ -94,6 +120,11 @@ export async function POST(request: NextRequest) {
       typeof decoded.auth_time !== "number" ||
       nowSeconds - decoded.auth_time > MAX_AUTH_AGE_SECONDS
     ) {
+      recordSecurityEvent("auth.session_token_rejected", {
+        ip: clientIp,
+        userId: decoded.uid,
+        reason: "stale_auth_time",
+      });
       throw new AppHttpError(
         "Recent sign-in required. Please sign in again.",
         401,
@@ -145,6 +176,48 @@ export async function POST(request: NextRequest) {
       maxAge: SESSION_DURATION_MS / 1000,
     });
 
+    return response;
+  } catch (error) {
+    return toSafeErrorResponse(error);
+  }
+}
+
+/**
+ * Safely clears stale/expired/revoked session cookies (FIX-001) and supports
+ * offline-resilient sign-out cleanup (FIX-020).
+ */
+export async function DELETE(request: NextRequest) {
+  try {
+    if (!verifySameOriginRequest(request)) {
+      throw new AppHttpError(
+        "Cross-origin request blocked.",
+        403,
+        "CSRF_FORBIDDEN"
+      );
+    }
+
+    const harnessToken = request.cookies.get(LOCAL_SESSION_COOKIE)?.value;
+    if (harnessToken && isLocalHarnessAllowed()) {
+      revokeHarnessSessionToken(harnessToken);
+    }
+
+    const secureCookie =
+      isHttpsRequest(request) || process.env.VERCEL_ENV === "production";
+    const response = NextResponse.json({ ok: true });
+    response.cookies.set(FIREBASE_SESSION_COOKIE, "", {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: secureCookie,
+      path: "/",
+      maxAge: 0,
+    });
+    response.cookies.set(LOCAL_SESSION_COOKIE, "", {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: secureCookie,
+      path: "/",
+      maxAge: 0,
+    });
     return response;
   } catch (error) {
     return toSafeErrorResponse(error);

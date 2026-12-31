@@ -1,18 +1,10 @@
 import { z } from "zod";
 import { isValidIanaTimezone } from "@/lib/date";
+import { isAllowedPushEndpointUrl } from "@/lib/security/push-url";
 import { reminderCategorySchema } from "@/modules/routine/schema";
 
 const hhmmRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
 const base64UrlRegex = /^[A-Za-z0-9_-]+=*$/;
-
-function isHttpsUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "https:" && Boolean(parsed.hostname);
-  } catch {
-    return false;
-  }
-}
 
 function decodeBase64UrlByteLength(value: string): number {
   const unpadded = value.replace(/=+$/, "");
@@ -23,7 +15,10 @@ const httpsEndpointSchema = z
   .string()
   .url()
   .max(2000)
-  .refine(isHttpsUrl, "Push endpoint must use HTTPS.");
+  .refine(
+    isAllowedPushEndpointUrl,
+    "Push endpoint must be an HTTPS URL for an approved Web Push provider."
+  );
 
 export const pushSubscribeSchema = z.object({
   endpoint: httpsEndpointSchema,

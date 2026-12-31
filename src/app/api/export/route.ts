@@ -1,22 +1,26 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { recordAuditLog } from "@/lib/security/audit";
+import { requireApiContext } from "@/lib/security/api-guard";
 import { toSafeErrorResponse } from "@/lib/security/sanitize";
-import { getAuthenticatedUser } from "@/services/auth/session";
 import { exportUserSnapshot } from "@/services/database/identity";
 
-export async function GET() {
-  try {
-    const user = await getAuthenticatedUser();
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+export const dynamic = "force-dynamic";
 
-    const snapshot = await exportUserSnapshot(user.id);
+export async function GET(request: NextRequest) {
+  try {
+    const { user } = await requireApiContext(request, {
+      rateLimitKey: "export:json",
+      limit: 10,
+      windowMs: 60_000,
+    });
+    const userId = user.id;
+
+    const snapshot = await exportUserSnapshot(userId);
     await recordAuditLog({
-      userId: user.id,
+      userId,
       action: "data.exported",
       entityType: "user",
-      entityId: user.id,
+      entityId: userId,
     });
 
     return new NextResponse(JSON.stringify(snapshot, null, 2), {
@@ -24,6 +28,8 @@ export async function GET() {
       headers: {
         "Content-Type": "application/json; charset=utf-8",
         "Content-Disposition": `attachment; filename="lifeos-export-${new Date().toISOString().slice(0, 10)}.json"`,
+        "Cache-Control": "private, no-store, max-age=0",
+        Pragma: "no-cache",
       },
     });
   } catch (error) {

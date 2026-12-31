@@ -26,7 +26,10 @@ export function UrgentQueuePanel({ data }: { data: UrgentQueueData }) {
   const secondaryTask = data.urgentTasks[1];
 
   const totalQueueCount =
-    data.urgentTasks.length + (data.nextRoutine ? 1 : 0) + 2;
+    data.urgentTasks.length +
+    (data.nextRoutine ? 1 : 0) +
+    (data.financeSnapshot.activeListsCount > 0 ? 1 : 0) +
+    (data.habitsSnapshot.totalHabits > 0 ? 1 : 0);
 
   return (
     <aside className="flex flex-col gap-3.5 rounded-[22px] border-2 border-[var(--border-ink)] bg-[var(--surface-card)] p-4 sm:p-5 text-[var(--text-primary)] shadow-[4px_4px_0_var(--shadow-ink)]">
@@ -105,25 +108,44 @@ export function UrgentQueuePanel({ data }: { data: UrgentQueueData }) {
             href={primaryTask?.href ?? "/tasks"}
             actionLabel="Open Tasks"
           >
-            <p className="text-[11px] font-bold">
-              Time: {primaryTask?.timeLabel ?? "Today"}
-            </p>
-            <h3 className="mt-1 pr-10 text-base sm:text-lg font-extrabold leading-snug">
-              {primaryTask?.title ?? "Clear Task Queue"}
-            </h3>
-            <p className="mt-1 text-xs font-semibold opacity-85">
-              Category: {primaryTask?.category ?? "Personal"}
-            </p>
-            <div className="mt-3 flex items-center gap-2.5">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#111111] bg-[#FFFDF7] px-2.5 py-1 text-[11px] font-extrabold text-[#111111]">
-                <span className="h-2 w-2 rounded-full border border-[#111111] bg-[#BAFCA2]" />
-                {primaryTask?.statusLabel ?? "All caught up"}
-              </span>
-              <StripedProgressBar
-                valuePct={primaryTask?.progressPct ?? 100}
-                className="flex-1"
-              />
-            </div>
+            {primaryTask ? (
+              <>
+                <p className="text-[11px] font-bold">
+                  Time: {primaryTask.timeLabel}
+                </p>
+                <h3 className="mt-1 pr-10 text-base sm:text-lg font-extrabold leading-snug">
+                  {primaryTask.title}
+                </h3>
+                <p className="mt-1 text-xs font-semibold opacity-85">
+                  Category: {primaryTask.category}
+                </p>
+                <div className="mt-3 flex items-center gap-2.5">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[#111111] bg-[#FFFDF7] px-2.5 py-1 text-[11px] font-extrabold text-[#111111]">
+                    <span className="h-2 w-2 rounded-full border border-[#111111] bg-[#BAFCA2]" />
+                    {primaryTask.statusLabel}
+                  </span>
+                  <StripedProgressBar
+                    valuePct={primaryTask.progressPct}
+                    className="flex-1"
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="text-[11px] font-bold">Tasks Queue</p>
+                <h3 className="mt-1 pr-10 text-base sm:text-lg font-extrabold leading-snug">
+                  No urgent tasks yet
+                </h3>
+                <p className="mt-1 text-xs font-semibold opacity-85">
+                  Add a task with a deadline to track progress here.
+                </p>
+                <div className="mt-3">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[#111111] bg-[#FFFDF7] px-3 py-1 text-[11px] font-extrabold text-[#111111]">
+                    Add your first task
+                  </span>
+                </div>
+              </>
+            )}
           </PastelCard>
         )}
 

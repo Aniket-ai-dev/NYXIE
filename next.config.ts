@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const isDev = process.env.NODE_ENV !== "production";
+const isVercelPreview = process.env.VERCEL_ENV === "preview";
+const allowVercelLive = isDev || isVercelPreview;
 
 const rawAuthDomain = process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN?.trim() ?? "";
 const customAuthOrigin =
@@ -15,26 +17,50 @@ const frameSrcList = [
   "https://*.firebaseapp.com",
   "https://*.web.app",
   "https://accounts.google.com",
-  "https://vercel.live",
+  ...(allowVercelLive ? ["https://vercel.live"] : []),
   customAuthOrigin,
 ]
   .filter(Boolean)
   .join(" ");
 
-const cspHeader = [
+const staticFallbackCsp = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} https://www.googletagmanager.com https://apis.google.com https://www.gstatic.com https://vercel.live`,
-  "style-src 'self' 'unsafe-inline' https://vercel.live",
-  "img-src 'self' data: blob: https://firebasestorage.googleapis.com https://storage.googleapis.com https://*.google-analytics.com https://*.googleusercontent.com https://vercel.live https://vercel.com",
-  "font-src 'self' data: https://vercel.live https://assets.vercel.com",
-  "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com https://firebasestorage.googleapis.com https://*.google-analytics.com https://analytics.google.com https://www.googletagmanager.com https://apis.google.com https://www.gstatic.com https://accounts.google.com https://vercel.live https://*.pusher.com wss://*.pusher.com",
+  `script-src 'self'${isDev ? " 'unsafe-eval'" : ""} https://www.googletagmanager.com https://apis.google.com https://www.gstatic.com${allowVercelLive ? " https://vercel.live" : ""}`,
+  `style-src 'self' 'unsafe-inline'${allowVercelLive ? " https://vercel.live" : ""}`,
+  `img-src 'self' data: blob: https://firebasestorage.googleapis.com https://storage.googleapis.com https://*.google-analytics.com https://*.googleusercontent.com${allowVercelLive ? " https://vercel.live https://vercel.com" : ""}`,
+  `font-src 'self' data:${allowVercelLive ? " https://vercel.live https://assets.vercel.com" : ""}`,
+  `connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com https://firebasestorage.googleapis.com https://*.google-analytics.com https://analytics.google.com https://www.googletagmanager.com https://apis.google.com https://www.gstatic.com https://accounts.google.com${allowVercelLive ? " https://vercel.live https://*.pusher.com wss://*.pusher.com" : ""}`,
   `frame-src ${frameSrcList}`,
   "worker-src 'self'",
   "manifest-src 'self'",
+  "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
 ].join("; ");
+
+const commonHeaders = [
+  { key: "Content-Security-Policy", value: staticFallbackCsp },
+  {
+    key: "Cross-Origin-Opener-Policy",
+    value: "same-origin-allow-popups",
+  },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  {
+    key: "Permissions-Policy",
+    value: "camera=(), microphone=(), geolocation=()",
+  },
+  ...(process.env.VERCEL_ENV === "production" || process.env.FORCE_HSTS === "1"
+    ? [
+        {
+          key: "Strict-Transport-Security",
+          value: "max-age=31536000; includeSubDomains",
+        },
+      ]
+    : []),
+];
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
@@ -46,20 +72,7 @@ const nextConfig: NextConfig = {
     return [
       {
         source: "/(.*)",
-        headers: [
-          { key: "Content-Security-Policy", value: cspHeader },
-          {
-            key: "Cross-Origin-Opener-Policy",
-            value: "same-origin-allow-popups",
-          },
-          { key: "X-Frame-Options", value: "DENY" },
-          { key: "X-Content-Type-Options", value: "nosniff" },
-          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-          {
-            key: "Permissions-Policy",
-            value: "camera=(), microphone=(), geolocation=()",
-          },
-        ],
+        headers: commonHeaders,
       },
       {
         source: "/sw.js",

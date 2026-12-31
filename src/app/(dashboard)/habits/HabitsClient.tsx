@@ -12,6 +12,7 @@ import {
   Select,
   StatusBanner,
 } from "@/components/ui/primitives";
+import { apiMutate } from "@/lib/client/api";
 import { computeHabitStreaks } from "@/modules/habits/streaks";
 import type {
   HabitLogRow,
@@ -41,6 +42,11 @@ export function HabitsClient({
   const [numericDrafts, setNumericDrafts] = useState<Record<string, string>>(
     {}
   );
+  const [editingHabitId, setEditingHabitId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editTarget, setEditTarget] = useState("1");
+  const [editUnit, setEditUnit] = useState("check");
+  const [editSaving, setEditSaving] = useState(false);
 
   async function handleCreateHabit(e: React.FormEvent) {
     e.preventDefault();
@@ -79,40 +85,86 @@ export function HabitsClient({
     }
   }
 
+  function beginEditHabit(habit: HabitRow) {
+    setError(null);
+    setEditingHabitId(habit.id);
+    setEditTitle(habit.title);
+    setEditTarget(String(habit.target_value));
+    setEditUnit(habit.unit_label);
+  }
+
+  async function handleSaveHabitEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingHabitId || !editTitle.trim() || editSaving) return;
+    setEditSaving(true);
+    setError(null);
+    try {
+      const res = await apiMutate(`/api/habits/${editingHabitId}`, {
+        method: "PATCH",
+        body: {
+          title: editTitle.trim(),
+          target_value: Number(editTarget) || 1,
+          unit_label: editUnit.trim() || "check",
+        },
+      });
+      if (!res.ok) {
+        setError(res.error ?? "Could not update habit.");
+        return;
+      }
+      setEditingHabitId(null);
+      router.refresh();
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
   async function logBoolean(habit: HabitRow, completed: boolean) {
-    await fetch(`/api/habits/${habit.id}/logs`, {
+    setError(null);
+    const res = await apiMutate(`/api/habits/${habit.id}/logs`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+      body: {
         log_date_local: todayLocalDate,
         completed,
         numeric_value: completed ? 1 : 0,
         duration_minutes: 0,
         notes: "",
-      }),
+      },
     });
+    if (!res.ok) {
+      setError(res.error ?? "Could not log habit.");
+      return;
+    }
     router.refresh();
   }
 
   async function logValue(habit: HabitRow) {
+    setError(null);
     const val = Number(numericDrafts[habit.id] ?? habit.target_value) || 0;
-    await fetch(`/api/habits/${habit.id}/logs`, {
+    const res = await apiMutate(`/api/habits/${habit.id}/logs`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+      body: {
         log_date_local: todayLocalDate,
         completed: val >= habit.target_value,
         numeric_value: habit.tracking_type === "numeric" ? val : 0,
         duration_minutes:
           habit.tracking_type === "duration" ? Math.round(val) : 0,
         notes: "",
-      }),
+      },
     });
+    if (!res.ok) {
+      setError(res.error ?? "Could not log habit progress.");
+      return;
+    }
     router.refresh();
   }
 
   async function removeHabit(id: string) {
-    await fetch(`/api/habits/${id}`, { method: "DELETE" });
+    setError(null);
+    const res = await apiMutate(`/api/habits/${id}`, { method: "DELETE" });
+    if (!res.ok) {
+      setError(res.error ?? "Could not delete habit.");
+      return;
+    }
     router.refresh();
   }
 
@@ -197,6 +249,7 @@ export function HabitsClient({
               (l) => l.log_date_local === todayLocalDate
             );
             const streaks = computeHabitStreaks(logs, todayLocalDate);
+            const isEditing = editingHabitId === habit.id;
 
             return (
               <EditorialCard key={habit.id} className="space-y-4">
@@ -212,6 +265,49 @@ export function HabitsClient({
                     {todayLog?.completed ? "Done Today" : "Pending"}
                   </Badge>
                 </div>
+
+                {isEditing ? (
+                  <form
+                    onSubmit={handleSaveHabitEdit}
+                    className="rounded-2xl border-2 border-[var(--border-ink)] bg-[var(--bg-cream)] p-3 space-y-2.5"
+                  >
+                    <Input
+                      aria-label="Edit habit title"
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      required
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <Input
+                        aria-label="Edit habit target"
+                        type="number"
+                        min={1}
+                        value={editTarget}
+                        onChange={(e) => setEditTarget(e.target.value)}
+                        required
+                      />
+                      <Input
+                        aria-label="Edit habit unit"
+                        value={editUnit}
+                        onChange={(e) => setEditUnit(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setEditingHabitId(null)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button type="submit" size="sm" disabled={editSaving}>
+                        {editSaving ? "Saving..." : "Save"}
+                      </Button>
+                    </div>
+                  </form>
+                ) : null}
 
                 <div className="grid grid-cols-3 gap-2 rounded-2xl bg-[var(--bg-cream)]/70 p-3 text-xs">
                   <div>
@@ -278,14 +374,28 @@ export function HabitsClient({
                     </div>
                   )}
 
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => removeHabit(habit.id)}
-                  >
-                    Delete
-                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        isEditing
+                          ? setEditingHabitId(null)
+                          : beginEditHabit(habit)
+                      }
+                    >
+                      {isEditing ? "Cancel" : "Edit"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => removeHabit(habit.id)}
+                    >
+                      Delete
+                    </Button>
+                  </div>
                 </div>
               </EditorialCard>
             );

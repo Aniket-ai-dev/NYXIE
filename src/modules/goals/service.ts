@@ -202,8 +202,13 @@ export async function updateGoalProgress(
       const cur = snap.data() as GoalRow;
       const nextCurrent = patch.current_value ?? cur.current_value;
       const nextTarget = patch.target_value ?? cur.target_value;
-      const nextStatus =
-        patch.status ?? (nextCurrent >= nextTarget ? "completed" : cur.status);
+      const nextStatus: GoalStatus =
+        patch.status ??
+        (nextCurrent >= nextTarget
+          ? "completed"
+          : cur.status === "completed"
+            ? "active"
+            : cur.status);
       const updated: GoalRow = {
         ...cur,
         ...(cleanTitle !== undefined ? { title: cleanTitle } : {}),
@@ -228,8 +233,13 @@ export async function updateGoalProgress(
       if (g.id === goalId && g.user_id === userId) {
         const nextCurrent = patch.current_value ?? g.current_value;
         const nextTarget = patch.target_value ?? g.target_value;
-        const nextStatus =
-          patch.status ?? (nextCurrent >= nextTarget ? "completed" : g.status);
+        const nextStatus: GoalStatus =
+          patch.status ??
+          (nextCurrent >= nextTarget
+            ? "completed"
+            : g.status === "completed"
+              ? "active"
+              : g.status);
         found = {
           ...g,
           ...(cleanTitle !== undefined ? { title: cleanTitle } : {}),

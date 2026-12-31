@@ -14,7 +14,7 @@ interface IdentityToolkitResponse {
 function mapFirebaseAuthError(code?: string): string {
   switch (code) {
     case "EMAIL_EXISTS":
-      return "An account with this email already exists.";
+      return "Unable to complete registration with those details. If you already have an account, please sign in or reset your password.";
     case "EMAIL_NOT_FOUND":
     case "INVALID_PASSWORD":
     case "INVALID_LOGIN_CREDENTIALS":
@@ -22,11 +22,11 @@ function mapFirebaseAuthError(code?: string): string {
     case "USER_DISABLED":
       return "This account has been disabled.";
     case "WEAK_PASSWORD":
-      return "Password should be at least 6 characters.";
+      return "Password should be at least 8 characters.";
     case "TOO_MANY_ATTEMPTS_TRY_LATER":
       return "Too many attempts. Please try again later.";
     default:
-      return code ? `Authentication failed (${code}).` : "Authentication failed.";
+      return "Authentication failed. Please verify your details and try again.";
   }
 }
 

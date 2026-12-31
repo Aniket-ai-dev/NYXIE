@@ -12,6 +12,7 @@ import {
   Select,
   StatusBanner,
 } from "@/components/ui/primitives";
+import { apiMutate } from "@/lib/client/api";
 import { RRULE_PRESETS } from "@/modules/routine/rrule";
 import type { RoutineItemRow, RoutineRow } from "@/modules/routine/types";
 
@@ -33,6 +34,11 @@ export function RoutinesClient({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stepTitleMap, setStepTitleMap] = useState<Record<string, string>>({});
+  const [editingRoutineId, setEditingRoutineId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editStartTime, setEditStartTime] = useState("07:00");
+  const [editRrule, setEditRrule] = useState<string>(RRULE_PRESETS[0].value);
+  const [editSaving, setEditSaving] = useState(false);
 
   async function handleCreateRoutine(e: React.FormEvent) {
     e.preventDefault();
@@ -67,71 +73,135 @@ export function RoutinesClient({
     }
   }
 
+  function beginEditRoutine(routine: RoutineRow) {
+    setError(null);
+    setEditingRoutineId(routine.id);
+    setEditTitle(routine.title);
+    setEditStartTime(routine.start_time_local);
+    setEditRrule(routine.rrule_text);
+  }
+
+  async function handleSaveRoutineEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingRoutineId || !editTitle.trim() || editSaving) return;
+    setEditSaving(true);
+    setError(null);
+    try {
+      const res = await apiMutate(`/api/routines/${editingRoutineId}`, {
+        method: "PATCH",
+        body: {
+          title: editTitle.trim(),
+          start_time_local: editStartTime,
+          rrule_text: editRrule,
+        },
+      });
+      if (!res.ok) {
+        setError(res.error ?? "Could not update routine.");
+        return;
+      }
+      setEditingRoutineId(null);
+      router.refresh();
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
   async function handleAddStep(routineId: string) {
     const stepTitle = (stepTitleMap[routineId] ?? "").trim();
     if (!stepTitle) return;
-    await fetch(`/api/routines/${routineId}/items`, {
+    setError(null);
+    const res = await apiMutate(`/api/routines/${routineId}/items`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Idempotency-Key": crypto.randomUUID(),
-      },
-      body: JSON.stringify({
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+      body: {
         title: stepTitle,
         duration_minutes: 15,
         time_offset_minutes: 0,
         sort_order: (itemsByRoutine[routineId] ?? []).length,
         notes: "",
-      }),
+      },
     });
+    if (!res.ok) {
+      setError(res.error ?? "Could not add routine step.");
+      return;
+    }
     setStepTitleMap((prev) => ({ ...prev, [routineId]: "" }));
     router.refresh();
   }
 
+  async function handleDeleteStep(routineId: string, itemId: string) {
+    setError(null);
+    const res = await apiMutate(`/api/routines/${routineId}/items`, {
+      method: "DELETE",
+      body: { itemId },
+    });
+    if (!res.ok) {
+      setError(res.error ?? "Could not delete routine step.");
+      return;
+    }
+    router.refresh();
+  }
+
   async function toggleStepToday(routineId: string, item: RoutineItemRow) {
+    setError(null);
     const completedToday = item.last_completed_date_local === todayLocalDate;
-    await fetch(`/api/routines/${routineId}/items`, {
+    const res = await apiMutate(`/api/routines/${routineId}/items`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+      body: {
         itemId: item.id,
         last_completed_date_local: completedToday ? null : todayLocalDate,
-      }),
+      },
     });
+    if (!res.ok) {
+      setError(res.error ?? "Could not update routine step.");
+      return;
+    }
     router.refresh();
   }
 
   async function togglePause(routine: RoutineRow) {
-    await fetch(`/api/routines/${routine.id}`, {
+    setError(null);
+    const res = await apiMutate(`/api/routines/${routine.id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ is_paused: !routine.is_paused }),
+      body: { is_paused: !routine.is_paused },
     });
+    if (!res.ok) {
+      setError(res.error ?? "Could not toggle routine state.");
+      return;
+    }
     router.refresh();
   }
 
   async function moveOrder(index: number, delta: -1 | 1) {
     const targetIndex = index + delta;
     if (targetIndex < 0 || targetIndex >= routines.length) return;
+    setError(null);
     const a = routines[index]!;
     const b = routines[targetIndex]!;
-    await Promise.all([
-      fetch(`/api/routines/${a.id}`, {
+    const [r1, r2] = await Promise.all([
+      apiMutate(`/api/routines/${a.id}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sort_order: targetIndex }),
+        body: { sort_order: targetIndex },
       }),
-      fetch(`/api/routines/${b.id}`, {
+      apiMutate(`/api/routines/${b.id}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sort_order: index }),
+        body: { sort_order: index },
       }),
     ]);
+    if (!r1.ok || !r2.ok) {
+      setError(r1.error ?? r2.error ?? "Could not reorder routines.");
+      return;
+    }
     router.refresh();
   }
 
   async function handleDelete(id: string) {
-    await fetch(`/api/routines/${id}`, { method: "DELETE" });
+    setError(null);
+    const res = await apiMutate(`/api/routines/${id}`, { method: "DELETE" });
+    if (!res.ok) {
+      setError(res.error ?? "Could not delete routine.");
+      return;
+    }
     router.refresh();
   }
 
@@ -189,6 +259,7 @@ export function RoutinesClient({
         <div className="space-y-4">
           {routines.map((routine, idx) => {
             const steps = itemsByRoutine[routine.id] ?? [];
+            const isEditing = editingRoutineId === routine.id;
             return (
               <EditorialCard key={routine.id} className="space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -205,6 +276,18 @@ export function RoutinesClient({
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        isEditing
+                          ? setEditingRoutineId(null)
+                          : beginEditRoutine(routine)
+                      }
+                    >
+                      {isEditing ? "Cancel" : "Edit"}
+                    </Button>
                     <Button
                       type="button"
                       variant="ghost"
@@ -242,6 +325,68 @@ export function RoutinesClient({
                   </div>
                 </div>
 
+                {isEditing ? (
+                  <form
+                    onSubmit={handleSaveRoutineEdit}
+                    className="rounded-2xl border-2 border-[var(--border-ink)] bg-[var(--bg-cream)] p-3.5 space-y-3"
+                  >
+                    <div className="grid gap-3 sm:grid-cols-4">
+                      <div className="sm:col-span-2">
+                        <Label htmlFor={`edit-rt-title-${routine.id}`}>
+                          Routine Name
+                        </Label>
+                        <Input
+                          id={`edit-rt-title-${routine.id}`}
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor={`edit-rt-time-${routine.id}`}>
+                          Start Time
+                        </Label>
+                        <Input
+                          id={`edit-rt-time-${routine.id}`}
+                          type="time"
+                          value={editStartTime}
+                          onChange={(e) => setEditStartTime(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor={`edit-rt-rrule-${routine.id}`}>
+                          Recurrence
+                        </Label>
+                        <Select
+                          id={`edit-rt-rrule-${routine.id}`}
+                          value={editRrule}
+                          onChange={(e) => setEditRrule(e.target.value)}
+                        >
+                          {RRULE_PRESETS.map((p) => (
+                            <option key={p.value} value={p.value}>
+                              {p.label}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setEditingRoutineId(null)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button type="submit" size="sm" disabled={editSaving}>
+                        {editSaving ? "Saving..." : "Save Routine"}
+                      </Button>
+                    </div>
+                  </form>
+                ) : null}
+
                 {steps.length ? (
                   <ul className="space-y-2">
                     {steps.map((step) => {
@@ -250,14 +395,14 @@ export function RoutinesClient({
                       return (
                         <li
                           key={step.id}
-                          className="flex items-center justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-cream)]/65 px-4 py-2.5 text-sm"
+                          className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-cream)]/65 px-4 py-2.5 text-sm"
                         >
-                          <label className="flex items-center gap-3 cursor-pointer">
+                          <label className="flex items-center gap-3 cursor-pointer min-w-0">
                             <input
                               type="checkbox"
                               checked={doneToday}
                               onChange={() => toggleStepToday(routine.id, step)}
-                              className="h-4 w-4 accent-[#111111]"
+                              className="h-5 w-5 accent-[#111111]"
                             />
                             <span
                               className={
@@ -269,9 +414,21 @@ export function RoutinesClient({
                               {step.title}
                             </span>
                           </label>
-                          <span className="text-xs text-[var(--text-muted)] tabular-nums">
-                            {step.duration_minutes}m
-                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-xs text-[var(--text-muted)] tabular-nums">
+                              {step.duration_minutes}m
+                            </span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() =>
+                                handleDeleteStep(routine.id, step.id)
+                              }
+                            >
+                              Delete
+                            </Button>
+                          </div>
                         </li>
                       );
                     })}

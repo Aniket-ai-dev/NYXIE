@@ -2,11 +2,10 @@
 
 import crypto from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { APP_CONFIG } from "@/lib/config";
-import { isValidIanaTimezone } from "@/lib/date";
 import { isFirebaseConfigured, isLocalHarnessAllowed } from "@/lib/env";
 import { getAdminAuth } from "@/lib/firebase/admin";
 import {
@@ -16,9 +15,22 @@ import {
   firebaseSignUpWithEmail,
 } from "@/lib/firebase/auth-rest";
 import { parseMajorToMinor } from "@/lib/money";
-import { recordAuditLog } from "@/lib/security/audit";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import {
+  hashIdentifier,
+  recordAuditLog,
+  recordSecurityEvent,
+} from "@/lib/security/audit";
+import { getTrustedClientIp } from "@/lib/security/client-ip";
+import { checkRateLimitAsync } from "@/lib/security/rate-limit";
 import { sanitizePlainText } from "@/lib/security/sanitize";
+import {
+  currencyCodeSchema,
+  dateFormatSchema,
+  hhmmSchema,
+  ianaTimezoneSchema,
+  themeModeSchema,
+  weekStartsOnSchema,
+} from "@/lib/validation/preferences";
 import {
   FIREBASE_SESSION_COOKIE,
   getAuthenticatedUser,
@@ -29,6 +41,7 @@ import {
   ensureHarnessUserIdentity,
   hashPassword,
   loadHarnessState,
+  revokeHarnessSessionToken,
   saveHarnessState,
   signHarnessSessionToken,
   verifyPassword,
@@ -72,6 +85,22 @@ const updatePasswordSchema = z
     message: "Passwords do not match.",
   });
 
+async function getActionRequestMeta(): Promise<{ ip: string; secure: boolean }> {
+  try {
+    const hdrs = await headers();
+    const ip = getTrustedClientIp({ headers: hdrs });
+    const proto = hdrs.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const origin = hdrs.get("origin") ?? "";
+    const secure =
+      proto === "https" ||
+      origin.startsWith("https://") ||
+      process.env.VERCEL_ENV === "production";
+    return { ip, secure };
+  } catch {
+    return { ip: "local", secure: process.env.VERCEL_ENV === "production" };
+  }
+}
+
 export async function signUpAction(
   _prevState: ActionState,
   formData: FormData
@@ -90,8 +119,20 @@ export async function signUpAction(
   }
 
   const email = parsed.data.email.toLowerCase();
-  const rate = checkRateLimit(`auth:signup:${email}`, 10, 60_000);
-  if (!rate.allowed) {
+  const { ip, secure } = await getActionRequestMeta();
+  const emailHash = hashIdentifier(email);
+  const [ipRate, accountRate] = await Promise.all([
+    checkRateLimitAsync(`auth:signup:ip:${ip}`, 10, 60_000),
+    checkRateLimitAsync(`auth:signup:acct:${ip}:${emailHash}`, 5, 60_000),
+  ]);
+  if (ipRate.unavailable || accountRate.unavailable) {
+    return {
+      status: "error",
+      message: "Authentication service temporarily unavailable. Try again shortly.",
+    };
+  }
+  if (!ipRate.allowed || !accountRate.allowed) {
+    recordSecurityEvent("rate_limit.exceeded", { ip, email, key: "auth:signup" });
     return {
       status: "error",
       message: "Too many attempts. Please wait a minute.",
@@ -99,6 +140,8 @@ export async function signUpAction(
   }
 
   const displayName = sanitizePlainText(parsed.data.displayName, 80);
+  const GENERIC_SIGNUP_ERROR =
+    "Unable to create account with those details. Try signing in or resetting your password.";
 
   if (isFirebaseConfigured()) {
     const adminAuth = getAdminAuth();
@@ -120,7 +163,7 @@ export async function signUpAction(
       cookieStore.set(FIREBASE_SESSION_COOKIE, sessionCookie, {
         httpOnly: true,
         sameSite: "lax",
-        secure: process.env.NODE_ENV === "production",
+        secure: process.env.NODE_ENV === "production" || secure,
         path: "/",
         maxAge: SESSION_DURATION_MS / 1000,
       });
@@ -131,10 +174,15 @@ export async function signUpAction(
         entityType: "user",
         entityId: created.uid,
       });
-    } catch (err) {
+    } catch {
+      recordSecurityEvent("auth.signup_rejected", {
+        ip,
+        email,
+        reason: "firebase_signup_failed",
+      });
       return {
         status: "error",
-        message: err instanceof Error ? err.message : "Could not create account.",
+        message: GENERIC_SIGNUP_ERROR,
       };
     }
 
@@ -147,9 +195,14 @@ export async function signUpAction(
 
   const state = loadHarnessState();
   if (state.users.some((u) => u.email.toLowerCase() === email)) {
+    recordSecurityEvent("auth.signup_rejected", {
+      ip,
+      email,
+      reason: "duplicate_email",
+    });
     return {
       status: "error",
-      message: "An account with this email already exists.",
+      message: GENERIC_SIGNUP_ERROR,
     };
   }
 
@@ -170,6 +223,7 @@ export async function signUpAction(
   cookieStore.set(LOCAL_SESSION_COOKIE, signHarnessSessionToken(userId), {
     httpOnly: true,
     sameSite: "lax",
+    secure,
     path: "/",
     maxAge: 60 * 60 * 24 * 7,
   });
@@ -198,8 +252,20 @@ export async function signInAction(
   }
 
   const email = parsed.data.email.toLowerCase();
-  const rate = checkRateLimit(`auth:signin:${email}`, 15, 60_000);
-  if (!rate.allowed) {
+  const { ip, secure } = await getActionRequestMeta();
+  const emailHash = hashIdentifier(email);
+  const [ipRate, accountRate] = await Promise.all([
+    checkRateLimitAsync(`auth:signin:ip:${ip}`, 25, 60_000),
+    checkRateLimitAsync(`auth:signin:acct:${ip}:${emailHash}`, 10, 60_000),
+  ]);
+  if (ipRate.unavailable || accountRate.unavailable) {
+    return {
+      status: "error",
+      message: "Authentication service temporarily unavailable. Try again shortly.",
+    };
+  }
+  if (!ipRate.allowed || !accountRate.allowed) {
+    recordSecurityEvent("rate_limit.exceeded", { ip, email, key: "auth:signin" });
     return {
       status: "error",
       message: "Too many sign-in attempts. Wait a minute.",
@@ -226,7 +292,7 @@ export async function signInAction(
       cookieStore.set(FIREBASE_SESSION_COOKIE, sessionCookie, {
         httpOnly: true,
         sameSite: "lax",
-        secure: process.env.NODE_ENV === "production",
+        secure: process.env.NODE_ENV === "production" || secure,
         path: "/",
         maxAge: SESSION_DURATION_MS / 1000,
       });
@@ -243,6 +309,11 @@ export async function signInAction(
         entityId: signedIn.uid,
       });
     } catch {
+      recordSecurityEvent("auth.login_failed", {
+        ip,
+        email,
+        reason: "firebase_invalid_credentials",
+      });
       return { status: "error", message: "Invalid email or password." };
     }
 
@@ -259,6 +330,11 @@ export async function signInAction(
     !user ||
     !verifyPassword(parsed.data.password, user.passwordHash, user.passwordSalt)
   ) {
+    recordSecurityEvent("auth.login_failed", {
+      ip,
+      email,
+      reason: "harness_invalid_credentials",
+    });
     return { status: "error", message: "Invalid email or password." };
   }
 
@@ -266,6 +342,7 @@ export async function signInAction(
   cookieStore.set(LOCAL_SESSION_COOKIE, signHarnessSessionToken(user.id), {
     httpOnly: true,
     sameSite: "lax",
+    secure,
     path: "/",
     maxAge: 60 * 60 * 24 * 7,
   });
@@ -291,9 +368,29 @@ export async function resetPasswordAction(
     return { status: "error", message: "Please provide a valid email address." };
   }
 
+  const email = parsed.data.email.toLowerCase();
+  const { ip } = await getActionRequestMeta();
+  const [ipRate, acctRate] = await Promise.all([
+    checkRateLimitAsync(`auth:reset:ip:${ip}`, 10, 60_000),
+    checkRateLimitAsync(`auth:reset:acct:${ip}:${hashIdentifier(email)}`, 3, 60_000),
+  ]);
+  if (ipRate.unavailable || acctRate.unavailable) {
+    return {
+      status: "error",
+      message: "Service temporarily unavailable. Try again shortly.",
+    };
+  }
+  if (!ipRate.allowed || !acctRate.allowed) {
+    recordSecurityEvent("rate_limit.exceeded", { ip, email, key: "auth:reset" });
+    return {
+      status: "error",
+      message: "Too many reset requests. Please wait a minute.",
+    };
+  }
+
   if (isFirebaseConfigured()) {
     try {
-      await firebaseSendPasswordResetEmail(parsed.data.email);
+      await firebaseSendPasswordResetEmail(email);
     } catch {
       // Do not leak whether email exists
     }
@@ -326,11 +423,26 @@ export async function updatePasswordAction(
     return { status: "error", message: "Sign in before updating your password." };
   }
 
+  const rate = await checkRateLimitAsync(`auth:pwupdate:${user.id}`, 5, 60_000);
+  if (rate.unavailable) {
+    return {
+      status: "error",
+      message: "Service temporarily unavailable. Try again shortly.",
+    };
+  }
+  if (!rate.allowed) {
+    return {
+      status: "error",
+      message: "Too many password update attempts. Wait a minute.",
+    };
+  }
+
   if (isFirebaseConfigured()) {
     const adminAuth = getAdminAuth();
     if (!adminAuth) return { status: "error", message: "Auth unavailable." };
     try {
       await adminAuth.updateUser(user.id, { password: parsed.data.password });
+      await adminAuth.revokeRefreshTokens(user.id).catch(() => {});
       await recordAuditLog({
         userId: user.id,
         action: "auth.password_updated",
@@ -365,7 +477,10 @@ export async function updatePasswordAction(
 }
 
 export async function signOutAction(): Promise<void> {
+  const cookieStore = await cookies();
+  const localToken = cookieStore.get(LOCAL_SESSION_COOKIE)?.value;
   const user = await getAuthenticatedUser();
+
   if (user) {
     await recordAuditLog({
       userId: user.id,
@@ -373,6 +488,7 @@ export async function signOutAction(): Promise<void> {
       entityType: "user",
       entityId: user.id,
     });
+    recordSecurityEvent("auth.logout", { userId: user.id });
 
     if (isFirebaseConfigured()) {
       const adminAuth = getAdminAuth();
@@ -380,7 +496,10 @@ export async function signOutAction(): Promise<void> {
     }
   }
 
-  const cookieStore = await cookies();
+  if (localToken && isLocalHarnessAllowed()) {
+    revokeHarnessSessionToken(localToken);
+  }
+
   cookieStore.delete(FIREBASE_SESSION_COOKIE);
   cookieStore.delete(LOCAL_SESSION_COOKIE);
   redirect("/login");
@@ -422,14 +541,20 @@ export async function saveOnboardingAction(
     String(formData.get("displayName") ?? ""),
     80
   );
-  const currency = String(formData.get("currency") ?? "INR").toUpperCase();
-  const timezone = String(
-    formData.get("timezone") ?? APP_CONFIG.defaultTimezone
-  ).trim();
+  const currencyParsed = currencyCodeSchema.safeParse(
+    String(formData.get("currency") ?? "INR")
+  );
+  const timezoneParsed = ianaTimezoneSchema.safeParse(
+    String(formData.get("timezone") ?? APP_CONFIG.defaultTimezone)
+  );
   const budgetMajorRaw =
     String(formData.get("monthlyBudget") ?? "0").trim() || "0";
-  const wakeTimeLocal = String(formData.get("wakeTimeLocal") ?? "06:30");
-  const sleepTimeLocal = String(formData.get("sleepTimeLocal") ?? "22:30");
+  const wakeParsed = hhmmSchema.safeParse(
+    String(formData.get("wakeTimeLocal") ?? "06:30")
+  );
+  const sleepParsed = hhmmSchema.safeParse(
+    String(formData.get("sleepTimeLocal") ?? "22:30")
+  );
 
   if (displayName.length < 2) {
     return {
@@ -437,9 +562,23 @@ export async function saveOnboardingAction(
       message: "Display name must be at least 2 characters.",
     };
   }
-  if (!isValidIanaTimezone(timezone)) {
+  if (!currencyParsed.success) {
+    return { status: "error", message: "Select a supported currency code." };
+  }
+  if (!timezoneParsed.success) {
     return { status: "error", message: "Select a valid IANA timezone." };
   }
+  if (!wakeParsed.success || !sleepParsed.success) {
+    return {
+      status: "error",
+      message: "Wake and sleep times must use HH:mm 24-hour format.",
+    };
+  }
+
+  const currency = currencyParsed.data;
+  const timezone = timezoneParsed.data;
+  const wakeTimeLocal = wakeParsed.data;
+  const sleepTimeLocal = sleepParsed.data;
 
   let monthlyBudgetTargetMinor = 0;
   try {
@@ -484,35 +623,47 @@ export async function saveOnboardingAction(
   redirect("/dashboard");
 }
 
-const themeModeSchema = z.enum(["light", "dark", "high_contrast"]);
-
 export async function updateSettingsAction(
   _prevState: ActionState,
   formData: FormData
 ): Promise<ActionState> {
   const user = await requireAuthenticatedUser();
+  const rate = await checkRateLimitAsync(`settings:update:${user.id}`, 20, 60_000);
+  if (rate.unavailable) {
+    return {
+      status: "error",
+      message: "Service temporarily unavailable. Try again shortly.",
+    };
+  }
+  if (!rate.allowed) {
+    return { status: "error", message: "Too many updates. Wait a minute." };
+  }
 
   const displayName = sanitizePlainText(
     String(formData.get("displayName") ?? ""),
     80
   );
-  const currency = String(formData.get("currency") ?? "INR").toUpperCase();
-  const timezone = String(
-    formData.get("timezone") ?? APP_CONFIG.defaultTimezone
-  ).trim();
-  const wakeTimeLocal = String(formData.get("wakeTimeLocal") ?? "06:30");
-  const sleepTimeLocal = String(formData.get("sleepTimeLocal") ?? "22:30");
+  const currencyParsed = currencyCodeSchema.safeParse(
+    String(formData.get("currency") ?? "INR")
+  );
+  const timezoneParsed = ianaTimezoneSchema.safeParse(
+    String(formData.get("timezone") ?? APP_CONFIG.defaultTimezone)
+  );
+  const wakeParsed = hhmmSchema.safeParse(
+    String(formData.get("wakeTimeLocal") ?? "06:30")
+  );
+  const sleepParsed = hhmmSchema.safeParse(
+    String(formData.get("sleepTimeLocal") ?? "22:30")
+  );
   const budgetRaw = String(formData.get("monthlyBudget") ?? "0").trim() || "0";
   const parsedThemeMode = themeModeSchema.safeParse(
     String(formData.get("themeMode") ?? "light").trim()
   );
-  if (!parsedThemeMode.success) {
-    return { status: "error", message: "Select a valid theme mode." };
-  }
-  const themeMode = parsedThemeMode.data;
-  const compactMode = formData.get("compactMode") === "on";
-  const dateFormat = String(formData.get("dateFormat") ?? "dd MMM yyyy");
-  const weekStartsOn = Number(formData.get("weekStartsOn") ?? 1);
+  const dateFormatParsed = dateFormatSchema.safeParse(
+    String(formData.get("dateFormat") ?? "dd MMM yyyy").trim()
+  );
+  const rawWeekStartsOn = Number(formData.get("weekStartsOn") ?? 1);
+  const weekStartsOnParsed = weekStartsOnSchema.safeParse(rawWeekStartsOn);
 
   if (displayName.length < 2) {
     return {
@@ -520,9 +671,39 @@ export async function updateSettingsAction(
       message: "Display name must be at least 2 characters.",
     };
   }
-  if (!isValidIanaTimezone(timezone)) {
+  if (!currencyParsed.success) {
+    return { status: "error", message: "Select a supported currency code." };
+  }
+  if (!timezoneParsed.success) {
     return { status: "error", message: "Select a valid IANA timezone." };
   }
+  if (!wakeParsed.success || !sleepParsed.success) {
+    return {
+      status: "error",
+      message: "Wake and sleep times must use HH:mm 24-hour format.",
+    };
+  }
+  if (!parsedThemeMode.success) {
+    return { status: "error", message: "Select a valid theme mode." };
+  }
+  if (!dateFormatParsed.success) {
+    return { status: "error", message: "Select a supported date format." };
+  }
+  if (!weekStartsOnParsed.success) {
+    return {
+      status: "error",
+      message: "Week start day must be between 0 (Sun) and 6 (Sat).",
+    };
+  }
+
+  const currency = currencyParsed.data;
+  const timezone = timezoneParsed.data;
+  const wakeTimeLocal = wakeParsed.data;
+  const sleepTimeLocal = sleepParsed.data;
+  const themeMode = parsedThemeMode.data;
+  const compactMode = formData.get("compactMode") === "on";
+  const dateFormat = dateFormatParsed.data;
+  const weekStartsOn = weekStartsOnParsed.data;
 
   let monthlyBudgetTargetMinor = 0;
   try {
@@ -551,7 +732,7 @@ export async function updateSettingsAction(
     themeMode,
     compactMode,
     dateFormat,
-    weekStartsOn: Number.isInteger(weekStartsOn) ? weekStartsOn : 1,
+    weekStartsOn,
   });
 
   await recordAuditLog({
@@ -571,6 +752,16 @@ export async function clearAllUserDataAction(
   formData: FormData
 ): Promise<ActionState> {
   const user = await requireAuthenticatedUser();
+  const rate = await checkRateLimitAsync(`account:clear:${user.id}`, 5, 60_000);
+  if (rate.unavailable) {
+    return {
+      status: "error",
+      message: "Service temporarily unavailable. Try again shortly.",
+    };
+  }
+  if (!rate.allowed) {
+    return { status: "error", message: "Too many attempts. Wait a minute." };
+  }
   const confirmation = String(formData.get("confirmation") ?? "").trim();
 
   if (confirmation !== "CLEAR") {
@@ -604,6 +795,16 @@ export async function deleteAccountAction(
   formData: FormData
 ): Promise<ActionState> {
   const user = await requireAuthenticatedUser();
+  const rate = await checkRateLimitAsync(`account:delete:${user.id}`, 5, 60_000);
+  if (rate.unavailable) {
+    return {
+      status: "error",
+      message: "Service temporarily unavailable. Try again shortly.",
+    };
+  }
+  if (!rate.allowed) {
+    return { status: "error", message: "Too many attempts. Wait a minute." };
+  }
   const confirmation = String(formData.get("confirmation") ?? "").trim();
 
   if (confirmation !== "DELETE") {
@@ -613,9 +814,26 @@ export async function deleteAccountAction(
     };
   }
 
-  await deleteUserAccountData(user.id);
-  const cookieStore = await cookies();
-  cookieStore.delete(FIREBASE_SESSION_COOKIE);
-  cookieStore.delete(LOCAL_SESSION_COOKIE);
-  redirect("/");
+  try {
+    const cookieStore = await cookies();
+    const localToken = cookieStore.get(LOCAL_SESSION_COOKIE)?.value;
+    await deleteUserAccountData(user.id);
+    if (localToken && isLocalHarnessAllowed()) {
+      revokeHarnessSessionToken(localToken);
+    }
+    cookieStore.delete(FIREBASE_SESSION_COOKIE);
+    cookieStore.delete(LOCAL_SESSION_COOKIE);
+    return {
+      status: "success",
+      message: "Your account has been permanently deleted.",
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error
+          ? err.message
+          : "Unable to delete your account right now. Please retry.",
+    };
+  }
 }
