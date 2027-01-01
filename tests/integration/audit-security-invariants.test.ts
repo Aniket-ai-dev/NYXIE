@@ -361,6 +361,122 @@ describe("NYXIE Remediated Security & Invariant Verification", () => {
       headers: { host: "127.0.0.1:3100", origin: "http://127.0.0.1:3100" },
     });
     expect(verifySameOriginRequest(valid)).toBe(true);
+
+    // Vercel production alias trusted strictly in production without trusting forged Host headers
+    try {
+      vi.stubEnv("VERCEL_ENV", "production");
+      vi.stubEnv("VERCEL_URL", "nyxie-deploy-hash.vercel.app");
+      vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "nyxie-rho.vercel.app");
+      vi.stubEnv("VERCEL_BRANCH_URL", "nyxie-git-preview.vercel.app");
+
+      expect(
+        verifySameOriginRequest(
+          new NextRequest("https://nyxie-rho.vercel.app/api/auth/session", {
+            method: "POST",
+            headers: {
+              host: "nyxie-rho.vercel.app",
+              origin: "https://nyxie-rho.vercel.app",
+            },
+          })
+        )
+      ).toBe(true);
+
+      expect(
+        verifySameOriginRequest(
+          new NextRequest("https://nyxie-deploy-hash.vercel.app/api/auth/session", {
+            method: "POST",
+            headers: {
+              host: "nyxie-deploy-hash.vercel.app",
+              origin: "https://nyxie-deploy-hash.vercel.app",
+            },
+          })
+        )
+      ).toBe(true);
+
+      // Forged Origin matching forged Host is still blocked in production
+      expect(
+        verifySameOriginRequest(
+          new NextRequest("https://evil.example/api/auth/session", {
+            method: "POST",
+            headers: {
+              host: "evil.example",
+              origin: "https://evil.example",
+            },
+          })
+        )
+      ).toBe(false);
+
+      // Branch preview alias is NOT trusted in production
+      expect(
+        verifySameOriginRequest(
+          new NextRequest("https://nyxie-git-preview.vercel.app/api/auth/session", {
+            method: "POST",
+            headers: {
+              host: "nyxie-git-preview.vercel.app",
+              origin: "https://nyxie-git-preview.vercel.app",
+            },
+          })
+        )
+      ).toBe(false);
+
+      // Malformed / insecure / userinfo values are ignored
+      vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "http://insecure.example");
+      expect(
+        verifySameOriginRequest(
+          new NextRequest("http://insecure.example/api/auth/session", {
+            method: "POST",
+            headers: {
+              host: "insecure.example",
+              origin: "http://insecure.example",
+            },
+          })
+        )
+      ).toBe(false);
+
+      vi.stubEnv(
+        "VERCEL_PROJECT_PRODUCTION_URL",
+        "user:pass@nyxie-rho.vercel.app"
+      );
+      expect(
+        verifySameOriginRequest(
+          new NextRequest("https://nyxie-rho.vercel.app/api/auth/session", {
+            method: "POST",
+            headers: {
+              host: "nyxie-rho.vercel.app",
+              origin: "https://nyxie-rho.vercel.app",
+            },
+          })
+        )
+      ).toBe(false);
+
+      // In preview, branch alias IS trusted while production alias is NOT implicitly trusted
+      vi.stubEnv("VERCEL_ENV", "preview");
+      vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "nyxie-rho.vercel.app");
+      expect(
+        verifySameOriginRequest(
+          new NextRequest("https://nyxie-git-preview.vercel.app/api/auth/session", {
+            method: "POST",
+            headers: {
+              host: "nyxie-git-preview.vercel.app",
+              origin: "https://nyxie-git-preview.vercel.app",
+            },
+          })
+        )
+      ).toBe(true);
+      expect(
+        verifySameOriginRequest(
+          new NextRequest("https://nyxie-rho.vercel.app/api/auth/session", {
+            method: "POST",
+            headers: {
+              host: "nyxie-rho.vercel.app",
+              origin: "https://nyxie-rho.vercel.app",
+            },
+          })
+        )
+      ).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   // 4. Web Push SSRF protection (FIX-005)

@@ -26,7 +26,7 @@ test.describe("NYXIE Remediation End-to-End Verification", () => {
       cspHeaders: {
         hasNonce: boolean;
         noUnsafeInlineScript: boolean;
-        noVercelLive: boolean;
+        hasVercelLive: boolean;
       };
       cspViolations: string[];
       consoleErrors: string[];
@@ -54,7 +54,7 @@ test.describe("NYXIE Remediation End-to-End Verification", () => {
       cspHeaders: {
         hasNonce: false,
         noUnsafeInlineScript: false,
-        noVercelLive: false,
+        hasVercelLive: false,
       },
       cspViolations: [],
       consoleErrors: [],
@@ -115,11 +115,11 @@ test.describe("NYXIE Remediation End-to-End Verification", () => {
     results.cspHeaders = {
       hasNonce: /'nonce-[A-Za-z0-9+/=]+'/.test(scriptDirective),
       noUnsafeInlineScript: !scriptDirective.includes("'unsafe-inline'"),
-      noVercelLive: !cspHeader.includes("vercel.live"),
+      hasVercelLive: cspHeader.includes("https://vercel.live"),
     };
     expect(results.cspHeaders.hasNonce).toBe(true);
     expect(results.cspHeaders.noUnsafeInlineScript).toBe(true);
-    expect(results.cspHeaders.noVercelLive).toBe(true);
+    expect(results.cspHeaders.hasVercelLive).toBe(true);
     results.checks["FIX-017 Nonce CSP"] = "PASS";
 
     // Demo copy glyph check (FIX-034)

@@ -189,6 +189,11 @@ export async function POST(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   try {
     if (!verifySameOriginRequest(request)) {
+      recordSecurityEvent("csrf.blocked", {
+        method: "DELETE",
+        path: "/api/auth/session",
+        ip: getTrustedClientIp(request),
+      });
       throw new AppHttpError(
         "Cross-origin request blocked.",
         403,

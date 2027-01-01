@@ -13,6 +13,7 @@ const mockVerifyIdToken = vi.fn();
 const mockCreateSessionCookie = vi.fn();
 const mockEnsureIdentity = vi.fn();
 const mockRecordAuditLog = vi.fn();
+const mockRecordSecurityEvent = vi.fn();
 
 vi.mock("@/lib/env", () => ({
   getPublicEnv: () => ({
@@ -47,11 +48,14 @@ vi.mock("@/services/database/identity", () => ({
 
 vi.mock("@/lib/security/audit", () => ({
   recordAuditLog: (...args: unknown[]) => mockRecordAuditLog(...args),
-  recordSecurityEvent: vi.fn(),
+  recordSecurityEvent: (...args: unknown[]) => mockRecordSecurityEvent(...args),
   hashIdentifier: (v: string) => v.slice(0, 16),
 }));
 
-import { POST as postAuthSession } from "@/app/api/auth/session/route";
+import {
+  DELETE as deleteAuthSession,
+  POST as postAuthSession,
+} from "@/app/api/auth/session/route";
 
 describe("POST /api/auth/session integration", () => {
   beforeEach(() => {
@@ -64,6 +68,7 @@ describe("POST /api/auth/session integration", () => {
     mockCreateSessionCookie.mockReset();
     mockEnsureIdentity.mockReset();
     mockRecordAuditLog.mockReset();
+    mockRecordSecurityEvent.mockReset();
   });
 
   it("blocks cross-origin CSRF and invalid payloads", async () => {
@@ -271,5 +276,71 @@ describe("POST /api/auth/session integration", () => {
       })
     );
     expect(res.status).toBe(503);
+  });
+
+  it("allows POST and DELETE /api/auth/session from VERCEL_PROJECT_PRODUCTION_URL and logs DELETE CSRF blocks", async () => {
+    try {
+      vi.stubEnv("VERCEL_ENV", "production");
+      vi.stubEnv("VERCEL_URL", "nyxie-deploy-hash.vercel.app");
+      vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "nyxie-rho.vercel.app");
+
+      const freshAuthTime = Math.floor(Date.now() / 1000) - 5;
+      mockVerifyIdToken.mockResolvedValueOnce({
+        uid: "google-uid-prod",
+        email: "prod@gmail.com",
+        name: "Prod User",
+        auth_time: freshAuthTime,
+        firebase: { sign_in_provider: "google.com" },
+      });
+      mockEnsureIdentity.mockResolvedValueOnce({
+        isNewUser: false,
+        onboardingCompleted: true,
+      });
+      mockCreateSessionCookie.mockResolvedValueOnce("signed-prod-cookie");
+
+      const postRes = await postAuthSession(
+        new NextRequest("https://nyxie-rho.vercel.app/api/auth/session", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            host: "nyxie-rho.vercel.app",
+            origin: "https://nyxie-rho.vercel.app",
+          },
+          body: JSON.stringify({ idToken: "fresh-prod-google-token-01234567" }),
+        })
+      );
+      expect(postRes.status).toBe(200);
+
+      const deleteOkRes = await deleteAuthSession(
+        new NextRequest("https://nyxie-rho.vercel.app/api/auth/session", {
+          method: "DELETE",
+          headers: {
+            host: "nyxie-rho.vercel.app",
+            origin: "https://nyxie-rho.vercel.app",
+          },
+        })
+      );
+      expect(deleteOkRes.status).toBe(200);
+
+      const deleteBlockedRes = await deleteAuthSession(
+        new NextRequest("https://nyxie-rho.vercel.app/api/auth/session", {
+          method: "DELETE",
+          headers: {
+            host: "nyxie-rho.vercel.app",
+            origin: "https://evil.example.com",
+          },
+        })
+      );
+      expect(deleteBlockedRes.status).toBe(403);
+      expect(mockRecordSecurityEvent).toHaveBeenCalledWith(
+        "csrf.blocked",
+        expect.objectContaining({
+          method: "DELETE",
+          path: "/api/auth/session",
+        })
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
