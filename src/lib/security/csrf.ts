@@ -6,6 +6,28 @@ function isLoopbackHost(host: string): boolean {
   return bare === "localhost" || bare === "127.0.0.1" || bare === "::1";
 }
 
+function normalizeHttpsHostOrigin(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const candidate = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (
+      parsed.protocol !== "https:" ||
+      !parsed.hostname ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 function getAllowedConfiguredOrigins(host: string | null): Set<string> {
   const allowed = new Set<string>();
   const rawAppUrl = getPublicEnv().appUrl;
@@ -26,8 +48,23 @@ function getAllowedConfiguredOrigins(host: string | null): Set<string> {
     }
   }
 
-  if (process.env.VERCEL_URL?.trim()) {
-    allowed.add(`https://${process.env.VERCEL_URL.trim()}`);
+  const vercelDeploymentOrigin = normalizeHttpsHostOrigin(process.env.VERCEL_URL);
+  if (vercelDeploymentOrigin) {
+    allowed.add(vercelDeploymentOrigin);
+  }
+
+  if (process.env.VERCEL_ENV === "production") {
+    const productionOrigin = normalizeHttpsHostOrigin(
+      process.env.VERCEL_PROJECT_PRODUCTION_URL
+    );
+    if (productionOrigin) {
+      allowed.add(productionOrigin);
+    }
+  } else {
+    const branchOrigin = normalizeHttpsHostOrigin(process.env.VERCEL_BRANCH_URL);
+    if (branchOrigin) {
+      allowed.add(branchOrigin);
+    }
   }
 
   // Permit loopback origins only when host itself is loopback AND we are not in deployed production

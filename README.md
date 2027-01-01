@@ -449,7 +449,7 @@ Open [http://localhost:3000](http://localhost:3000).
 ### Option B: Production Setup (Firebase Spark + Vercel + Cloudflare Cron)
 
 1. **Configure `.env.local` from [`.env.example`](.env.example):**
-   - Set `NEXT_PUBLIC_APP_NAME="NYXIE"`, `NEXT_PUBLIC_APP_SHORT_NAME="NYXIE"`, and `NEXT_PUBLIC_APP_URL`.
+   - Set `NEXT_PUBLIC_APP_NAME="NYXIE"`, `NEXT_PUBLIC_APP_SHORT_NAME="NYXIE"`, and `NEXT_PUBLIC_APP_URL` (matching your production origin, e.g., `https://nyxie-rho.vercel.app`; redeploy after changing `NEXT_PUBLIC_*` values so build-time inlined email action links update). Add any secondary custom domains comma-separated in `ALLOWED_ORIGINS`.
    - Generate a 32-byte hex `ENCRYPTION_KEY` and `CRON_SECRET`:
      ```bash
      node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
