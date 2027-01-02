@@ -104,13 +104,14 @@ export function createUpstashRateLimitStore(
   return {
     async hit(key, limit, windowMs): Promise<RateLimitResult> {
       const hashedKey = `rl:${crypto.createHash("sha256").update(key).digest("hex")}`;
-      const res = await fetchImpl(`${baseUrl}/eval`, {
+      const res = await fetchImpl(baseUrl, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${restToken}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify([
+          "EVAL",
           UPSTASH_ATOMIC_LUA,
           "1",
           hashedKey,

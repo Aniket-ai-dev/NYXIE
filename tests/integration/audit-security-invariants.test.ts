@@ -1124,10 +1124,17 @@ describe("NYXIE Remediated Security & Invariant Verification", () => {
     expect(blocked.retryAfterSeconds).toBeGreaterThanOrEqual(1);
 
     const upstash = createUpstashRateLimitStore(
-      "https://upstash.example",
+      "https://upstash.example/",
       "synthetic-token",
-      async () =>
-        new Response(JSON.stringify({ result: [3, 45_000] }), { status: 200 })
+      async (url, init) => {
+        expect(url).toBe("https://upstash.example");
+        const payload = JSON.parse(String(init?.body)) as string[];
+        expect(payload[0]).toBe("EVAL");
+        expect(payload[2]).toBe("1");
+        expect(payload[3]).toMatch(/^rl:[0-9a-f]{64}$/);
+        expect(payload[4]).toBe("60000");
+        return new Response(JSON.stringify({ result: [3, 45_000] }), { status: 200 });
+      }
     );
     const upRes = await upstash.hit("rl-test", 2, 60_000);
     expect(upRes.allowed).toBe(false);
