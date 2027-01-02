@@ -217,6 +217,57 @@ export function AiConfigClient({
             </label>
           </div>
 
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-cream)]/60 p-4 space-y-2.5">
+            <div>
+              <h3 className="text-sm font-semibold">
+                External AI Data Sharing Consent (Off by Default)
+              </h3>
+              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                Controls which data NYXIE shares with third-party LLM providers
+                (Google Gemini, OpenAI, Anthropic). Future-Self Letters and
+                transaction notes are never sent.
+              </p>
+            </div>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  name="consent_finance"
+                  defaultChecked={preferences.consent_scopes?.finance === true}
+                  className="h-4 w-4 accent-[#111111]"
+                />
+                <span>Finance (wallets, budgets, recurring bills, transactions)</span>
+              </label>
+              <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  name="consent_nutrition"
+                  defaultChecked={preferences.consent_scopes?.nutrition === true}
+                  className="h-4 w-4 accent-[#111111]"
+                />
+                <span>Nutrition (meals, foods, nutrition goals)</span>
+              </label>
+              <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  name="consent_wellness"
+                  defaultChecked={preferences.consent_scopes?.wellness === true}
+                  className="h-4 w-4 accent-[#111111]"
+                />
+                <span>Wellness (sleep, exercise, reading, mindfulness)</span>
+              </label>
+              <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  name="consent_reflections"
+                  defaultChecked={preferences.consent_scopes?.reflections === true}
+                  className="h-4 w-4 accent-[#111111]"
+                />
+                <span>Reflections (Future-Self Letters always excluded)</span>
+              </label>
+            </div>
+          </div>
+
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <Label htmlFor="preferred_provider">Preferred Provider</Label>

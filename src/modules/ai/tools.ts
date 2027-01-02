@@ -38,9 +38,17 @@ import {
 } from "@/modules/routine/service";
 import { getUserIdentityBundle } from "@/services/database/identity";
 import type {
+  AiConsentScopes,
   PendingAiMutationType,
   PendingConfirmationAction,
 } from "./types";
+
+const DEFAULT_CLOSED_CONSENT: AiConsentScopes = {
+  nutrition: false,
+  wellness: false,
+  reflections: false,
+  finance: false,
+};
 
 const rationUnitEnum = z.enum([
   "kg",
@@ -799,11 +807,19 @@ export async function executeValidatedAiTool(
   userId: string,
   toolName: string,
   rawInput: unknown,
-  pendingCollector: PendingConfirmationAction[]
+  pendingCollector: PendingConfirmationAction[],
+  consentScopes?: AiConsentScopes
 ): Promise<unknown> {
   if (!(toolName in aiToolSchemas)) {
     throw new AppHttpError(`Unsupported AI tool: ${toolName}`, 400, "UNKNOWN_TOOL");
   }
+
+  const effectiveConsent: AiConsentScopes = {
+    nutrition: consentScopes?.nutrition ?? DEFAULT_CLOSED_CONSENT.nutrition,
+    wellness: consentScopes?.wellness ?? DEFAULT_CLOSED_CONSENT.wellness,
+    reflections: consentScopes?.reflections ?? DEFAULT_CLOSED_CONSENT.reflections,
+    finance: consentScopes?.finance ?? DEFAULT_CLOSED_CONSENT.finance,
+  };
 
   // Reject any attempt by prompt injection / client payload to spoof user_id
   if (
@@ -828,10 +844,9 @@ export async function executeValidatedAiTool(
         reminders,
         { habits },
         { goals },
-        { budgets },
-        wallets,
         { lists },
-        meals,
+        financeCounts,
+        nutritionCounts,
       ] = await Promise.all([
         getUserIdentityBundle(userId),
         listTasks(userId),
@@ -839,10 +854,18 @@ export async function executeValidatedAiTool(
         listReminders(userId),
         listHabitsWithLogs(userId),
         listGoalsWithMilestones(userId),
-        listBudgets(userId),
-        listWallets(userId),
         listShoppingLists(userId),
-        listMeals(userId),
+        effectiveConsent.finance
+          ? Promise.all([listBudgets(userId), listWallets(userId)]).then(
+              ([{ budgets }, wallets]) => ({
+                budgets: budgets.length,
+                wallets: wallets.length,
+              })
+            )
+          : Promise.resolve(null),
+        effectiveConsent.nutrition
+          ? listMeals(userId).then((meals) => ({ meals: meals.length }))
+          : Promise.resolve(null),
       ]);
       return {
         preferences: identity?.preferences ?? null,
@@ -852,15 +875,27 @@ export async function executeValidatedAiTool(
           reminders: reminders.length,
           habits: habits.length,
           goals: goals.length,
-          budgets: budgets.length,
-          wallets: wallets.length,
           shoppingLists: lists.length,
-          meals: meals.length,
+          ...(financeCounts ?? {}),
+          ...(nutritionCounts ?? {}),
         },
+        excludedScopes: [
+          ...(!effectiveConsent.finance ? ["finance"] : []),
+          ...(!effectiveConsent.nutrition ? ["nutrition"] : []),
+          ...(!effectiveConsent.wellness ? ["wellness"] : []),
+          ...(!effectiveConsent.reflections ? ["reflections"] : []),
+        ],
       };
     }
 
     case "get_budget_summary": {
+      if (!effectiveConsent.finance) {
+        throw new AppHttpError(
+          "Finance data sharing is disabled in AI Settings.",
+          403,
+          "AI_CONSENT_REQUIRED"
+        );
+      }
       const args = aiToolSchemas.get_budget_summary.parse(rawInput ?? {});
       const [{ budgets }, txs, wallets] = await Promise.all([
         listBudgets(userId),
@@ -896,6 +931,13 @@ export async function executeValidatedAiTool(
     }
 
     case "get_recent_transactions": {
+      if (!effectiveConsent.finance) {
+        throw new AppHttpError(
+          "Finance data sharing is disabled in AI Settings.",
+          403,
+          "AI_CONSENT_REQUIRED"
+        );
+      }
       const args = aiToolSchemas.get_recent_transactions.parse(rawInput ?? {});
       const txs = await listTransactions(userId, { status: args.status });
       return {
@@ -1046,11 +1088,25 @@ export async function executeValidatedAiTool(
     }
 
     case "get_recurring_transactions": {
+      if (!effectiveConsent.finance) {
+        throw new AppHttpError(
+          "Finance data sharing is disabled in AI Settings.",
+          403,
+          "AI_CONSENT_REQUIRED"
+        );
+      }
       const recurring = await listRecurringTransactions(userId);
       return { recurring };
     }
 
     case "get_nutrition_summary": {
+      if (!effectiveConsent.nutrition) {
+        throw new AppHttpError(
+          "Nutrition data sharing is disabled in AI Settings.",
+          403,
+          "AI_CONSENT_REQUIRED"
+        );
+      }
       const [foods, meals, entries, goals] = await Promise.all([
         listFoodItems(userId),
         listMeals(userId),
@@ -1650,8 +1706,16 @@ export async function executeValidatedAiTool(
 export function buildAiToolSet(
   userId: string,
   pendingCollector: PendingConfirmationAction[],
-  usedToolNames: string[]
+  usedToolNames: string[],
+  consentScopes?: AiConsentScopes
 ) {
+  const effectiveConsent: AiConsentScopes = {
+    nutrition: consentScopes?.nutrition ?? DEFAULT_CLOSED_CONSENT.nutrition,
+    wellness: consentScopes?.wellness ?? DEFAULT_CLOSED_CONSENT.wellness,
+    reflections: consentScopes?.reflections ?? DEFAULT_CLOSED_CONSENT.reflections,
+    finance: consentScopes?.finance ?? DEFAULT_CLOSED_CONSENT.finance,
+  };
+
   function wrap<T extends z.ZodType>(
     name: AiToolName,
     description: string,
@@ -1662,7 +1726,13 @@ export function buildAiToolSet(
       inputSchema,
       execute: async (args: z.infer<T>) => {
         usedToolNames.push(name);
-        return executeValidatedAiTool(userId, name, args, pendingCollector);
+        return executeValidatedAiTool(
+          userId,
+          name,
+          args,
+          pendingCollector,
+          effectiveConsent
+        );
       },
     });
   }
@@ -1670,19 +1740,28 @@ export function buildAiToolSet(
   return {
     get_workspace_overview: wrap(
       "get_workspace_overview",
-      "Read user preferences, timezone, currency, enabled modules, and entity counts across all features.",
+      "Read user preferences, timezone, currency, enabled modules, and entity counts across consented features.",
       aiToolSchemas.get_workspace_overview
     ),
-    get_budget_summary: wrap(
-      "get_budget_summary",
-      "Read the user's budgets and wallet balances.",
-      aiToolSchemas.get_budget_summary
-    ),
-    get_recent_transactions: wrap(
-      "get_recent_transactions",
-      "Read recent financial transactions.",
-      aiToolSchemas.get_recent_transactions
-    ),
+    ...(effectiveConsent.finance
+      ? {
+          get_budget_summary: wrap(
+            "get_budget_summary",
+            "Read the user's budgets and wallet balances.",
+            aiToolSchemas.get_budget_summary
+          ),
+          get_recent_transactions: wrap(
+            "get_recent_transactions",
+            "Read recent financial transactions.",
+            aiToolSchemas.get_recent_transactions
+          ),
+          get_recurring_transactions: wrap(
+            "get_recurring_transactions",
+            "Read recurring bills and recurring income rules.",
+            aiToolSchemas.get_recurring_transactions
+          ),
+        }
+      : {}),
     get_shopping_list: wrap(
       "get_shopping_list",
       "Read ration and grocery shopping lists and their items.",
@@ -1718,16 +1797,15 @@ export function buildAiToolSet(
       "Read personal goals and milestone progress.",
       aiToolSchemas.get_goal_progress
     ),
-    get_recurring_transactions: wrap(
-      "get_recurring_transactions",
-      "Read recurring bills and recurring income rules.",
-      aiToolSchemas.get_recurring_transactions
-    ),
-    get_nutrition_summary: wrap(
-      "get_nutrition_summary",
-      "Read daily nutrition targets, saved foods, planned meals, and recent meal logs.",
-      aiToolSchemas.get_nutrition_summary
-    ),
+    ...(effectiveConsent.nutrition
+      ? {
+          get_nutrition_summary: wrap(
+            "get_nutrition_summary",
+            "Read daily nutrition targets, saved foods, planned meals, and recent meal logs.",
+            aiToolSchemas.get_nutrition_summary
+          ),
+        }
+      : {}),
     get_notification_preferences: wrap(
       "get_notification_preferences",
       "Read quiet hours, daily summary time, and notification channel settings.",

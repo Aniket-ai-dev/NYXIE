@@ -27,6 +27,12 @@ const saveAiPreferencesSchema = z.object({
   ai_enabled: z.boolean(),
   allow_insights_on_dashboard: z.boolean(),
   auto_apply_mutations: z.boolean(),
+  consent_scopes: z.object({
+    finance: z.boolean(),
+    nutrition: z.boolean(),
+    wellness: z.boolean(),
+    reflections: z.boolean(),
+  }),
 });
 
 export async function saveAiConnectionAction(
@@ -148,6 +154,12 @@ export async function saveAiPreferencesAction(
     allow_insights_on_dashboard:
       formData.get("allow_insights_on_dashboard") === "on",
     auto_apply_mutations: formData.get("auto_apply_mutations") === "on",
+    consent_scopes: {
+      finance: formData.get("consent_finance") === "on",
+      nutrition: formData.get("consent_nutrition") === "on",
+      wellness: formData.get("consent_wellness") === "on",
+      reflections: formData.get("consent_reflections") === "on",
+    },
   });
   if (!parsed.success) {
     return {

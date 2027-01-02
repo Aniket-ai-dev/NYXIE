@@ -156,6 +156,7 @@ import {
 import { aiToolSchemas, buildAiToolSet, getMutationMeta } from "./tools";
 import type {
   AiConnectionRow,
+  AiConsentScopes,
   AiConversationRow,
   AiMessageMeta,
   AiMessageRow,
@@ -314,9 +315,17 @@ export async function saveAiPreferences(
     preferred_model_id: string;
     allow_insights_on_dashboard: boolean;
     auto_apply_mutations?: boolean;
+    consent_scopes?: Partial<AiConsentScopes>;
   }
 ): Promise<AiPreferencesRow> {
   const now = new Date().toISOString();
+  const resolveConsent = (existing?: AiConsentScopes): AiConsentScopes => ({
+    nutrition: patch.consent_scopes?.nutrition ?? existing?.nutrition ?? false,
+    wellness: patch.consent_scopes?.wellness ?? existing?.wellness ?? false,
+    reflections:
+      patch.consent_scopes?.reflections ?? existing?.reflections ?? false,
+    finance: patch.consent_scopes?.finance ?? existing?.finance ?? false,
+  });
   let saved: AiPreferencesRow;
   if (isFirebaseConfigured()) {
     const db = getAdminDb();
@@ -327,9 +336,13 @@ export async function saveAiPreferences(
     const next: AiPreferencesRow = {
       id: existing?.id ?? userId,
       user_id: userId,
-      ...patch,
+      ai_enabled: patch.ai_enabled,
+      preferred_provider: patch.preferred_provider,
+      preferred_model_id: patch.preferred_model_id,
+      allow_insights_on_dashboard: patch.allow_insights_on_dashboard,
       auto_apply_mutations:
         patch.auto_apply_mutations ?? existing?.auto_apply_mutations ?? false,
+      consent_scopes: resolveConsent(existing?.consent_scopes),
       created_at: existing?.created_at ?? now,
       updated_at: now,
     };
@@ -344,9 +357,13 @@ export async function saveAiPreferences(
         const next: AiPreferencesRow = {
           id: current?.id ?? crypto.randomUUID(),
           user_id: userId,
-          ...patch,
+          ai_enabled: patch.ai_enabled,
+          preferred_provider: patch.preferred_provider,
+          preferred_model_id: patch.preferred_model_id,
+          allow_insights_on_dashboard: patch.allow_insights_on_dashboard,
           auto_apply_mutations:
             patch.auto_apply_mutations ?? current?.auto_apply_mutations ?? false,
+          consent_scopes: resolveConsent(current?.consent_scopes),
           created_at: current?.created_at ?? now,
           updated_at: now,
         };
@@ -894,10 +911,26 @@ async function persistUpdatedMessagePending(
   }
 }
 
-async function buildWorkspaceContext(userId: string): Promise<{
+export async function buildWorkspaceContext(
+  userId: string,
+  consentScopes?: AiConsentScopes
+): Promise<{
   promptContextText: string;
   parserContext: LocalParserContext;
 }> {
+  const effectiveConsent: AiConsentScopes = {
+    nutrition: consentScopes?.nutrition ?? false,
+    wellness: consentScopes?.wellness ?? false,
+    reflections: consentScopes?.reflections ?? false,
+    finance: consentScopes?.finance ?? false,
+  };
+  const excludedScopes = [
+    ...(!effectiveConsent.finance ? ["finance"] : []),
+    ...(!effectiveConsent.nutrition ? ["nutrition"] : []),
+    ...(!effectiveConsent.wellness ? ["wellness"] : []),
+    ...(!effectiveConsent.reflections ? ["reflections"] : []),
+  ];
+
   const [
     identity,
     tasks,
@@ -933,6 +966,8 @@ async function buildWorkspaceContext(userId: string): Promise<{
   const localTime = formatUtcInUserTz(now, timezone, "HH:mm");
   const weekday = formatUtcInUserTz(now, timezone, "EEEE");
 
+  // External LLM prompt context strictly honors default-OFF consent_scopes.
+  // Future-Self Letters, daily reflections, and transaction notes are never included.
   const summary = {
     nowUtcIso: now.toISOString(),
     todayLocal,
@@ -943,6 +978,7 @@ async function buildWorkspaceContext(userId: string): Promise<{
     wakeTimeLocal: identity?.preferences.wake_time_local ?? "06:30",
     sleepTimeLocal: identity?.preferences.sleep_time_local ?? "22:30",
     enabledModules: identity?.preferences.enabled_modules ?? null,
+    excludedScopes,
     existing: {
       routines: routines.slice(0, 15).map((r) => ({
         id: r.id,
@@ -971,37 +1007,45 @@ async function buildWorkspaceContext(userId: string): Promise<{
         target: g.target_value,
         unit: g.unit_label,
       })),
-      wallets: wallets.slice(0, 10).map((w) => ({
-        id: w.id,
-        name: w.name,
-        currency: w.currency,
-      })),
-      budgets: budgets.slice(0, 10).map((b) => ({
-        id: b.id,
-        name: b.name,
-        limitMinor: b.total_limit_minor,
-      })),
-      recurringBills: recurring.slice(0, 10).map((rc) => ({
-        id: rc.id,
-        title: rc.title,
-        amountMinor: rc.amount_minor,
-      })),
+      ...(effectiveConsent.finance
+        ? {
+            wallets: wallets.slice(0, 10).map((w) => ({
+              id: w.id,
+              name: w.name,
+              currency: w.currency,
+            })),
+            budgets: budgets.slice(0, 10).map((b) => ({
+              id: b.id,
+              name: b.name,
+              limitMinor: b.total_limit_minor,
+            })),
+            recurringBills: recurring.slice(0, 10).map((rc) => ({
+              id: rc.id,
+              title: rc.title,
+              amountMinor: rc.amount_minor,
+            })),
+          }
+        : {}),
       shoppingLists: lists.slice(0, 10).map((l) => ({
         id: l.id,
         title: l.title,
         status: l.status,
       })),
-      meals: meals.slice(0, 10).map((m) => ({
-        id: m.id,
-        title: m.title,
-        slot: m.meal_slot,
-        date: m.planned_date_local,
-      })),
-      foods: foods.slice(0, 10).map((f) => ({
-        id: f.id,
-        name: f.name,
-        kcal: f.calories,
-      })),
+      ...(effectiveConsent.nutrition
+        ? {
+            meals: meals.slice(0, 10).map((m) => ({
+              id: m.id,
+              title: m.title,
+              slot: m.meal_slot,
+              date: m.planned_date_local,
+            })),
+            foods: foods.slice(0, 10).map((f) => ({
+              id: f.id,
+              name: f.name,
+              kcal: f.calories,
+            })),
+          }
+        : {}),
     },
   };
 
@@ -3041,9 +3085,16 @@ export async function runAssistantTurn(
       ? serverEnvModel.modelId
       : "schedule-parser-v1";
 
+  const effectiveConsent: AiConsentScopes = {
+    nutrition: prefs.consent_scopes?.nutrition ?? false,
+    wellness: prefs.consent_scopes?.wellness ?? false,
+    reflections: prefs.consent_scopes?.reflections ?? false,
+    finance: prefs.consent_scopes?.finance ?? false,
+  };
+
   const [conv, workspace, priorMessages] = await Promise.all([
     ensureConversation(userId, providerLabel, modelLabel),
-    buildWorkspaceContext(userId),
+    buildWorkspaceContext(userId, effectiveConsent),
     listAiMessages(userId),
   ]);
 
@@ -3063,7 +3114,12 @@ export async function runAssistantTurn(
 
   try {
     if (engine === "byok" || engine === "server_env") {
-      const tools = buildAiToolSet(userId, pendingCollector, usedToolNames);
+      const tools = buildAiToolSet(
+        userId,
+        pendingCollector,
+        usedToolNames,
+        effectiveConsent
+      );
       const historyMessages: ModelMessage[] = priorMessages
         .slice(-10)
         .filter((m) => m.role === "user" || m.role === "assistant")
@@ -3077,7 +3133,7 @@ export async function runAssistantTurn(
         "The user may paste a schedule paragraph, daily routine, grocery list, meal log, budget, expenses, goals, habits, reminders, or follow-up edits in natural language.",
         "Invoke all relevant structured CRUD tools in parallel across ALL features (routines, tasks, reminders, habits, goals, finance wallets/budgets/transactions/recurring bills, ration products/lists, nutrition foods/meals/logs/goals, schedule & notification preferences).",
         "Use the workspace context JSON below so you convert relative dates/times accurately into the user's IANA timezone, money into integer minor units, and reference existing entity IDs when updating, completing, logging, or deleting.",
-        `Execution mode is "${effectiveMode}". Never invent numbers or IDs. After invoking tools, summarize clearly what was queued or applied.`,
+        `Execution mode is "${effectiveMode}". Never invent numbers or IDs. If a scope appears in excludedScopes, explain that sharing for that scope is disabled in AI Settings instead of assuming no data exists. After invoking tools, summarize clearly what was queued or applied.`,
         `Live workspace context: ${workspace.promptContextText}`,
       ].join(" ");
 
