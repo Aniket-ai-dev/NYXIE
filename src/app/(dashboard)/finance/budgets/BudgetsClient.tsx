@@ -75,8 +75,18 @@ export function BudgetsClient({
   }
 
   async function handleDelete(id: string) {
-    await fetch(`/api/finance/budgets/${id}`, { method: "DELETE" });
-    router.refresh();
+    setError(null);
+    try {
+      const res = await fetch(`/api/finance/budgets/${id}`, { method: "DELETE" });
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(json.error ?? "Could not delete budget.");
+        return;
+      }
+      router.refresh();
+    } catch {
+      setError("Network error while deleting budget.");
+    }
   }
 
   return (

@@ -5,11 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Badge,
-  Button,
+  ConfirmButton,
   EditorialCard,
   EmptyState,
   Input,
   Select,
+  StatusBanner,
 } from "@/components/ui/primitives";
 import { formatUtcInUserTz } from "@/lib/date";
 import { formatMinorCurrency } from "@/lib/money";
@@ -26,6 +27,8 @@ export function TransactionsClient({
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const filtered = transactions.filter((tx) => {
     if (statusFilter && tx.status !== statusFilter) return false;
@@ -42,12 +45,28 @@ export function TransactionsClient({
   });
 
   async function handleDelete(id: string) {
-    await fetch(`/api/finance/transactions/${id}`, { method: "DELETE" });
-    router.refresh();
+    setActionError(null);
+    setDeletingId(id);
+    try {
+      const res = await fetch(`/api/finance/transactions/${id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setActionError(json.error ?? "Could not delete transaction.");
+        return;
+      }
+      router.refresh();
+    } catch {
+      setActionError("Network error while deleting transaction.");
+    } finally {
+      setDeletingId(null);
+    }
   }
 
   return (
     <div className="space-y-5">
+      {actionError ? <StatusBanner tone="error" message={actionError} /> : null}
       <EditorialCard className="grid gap-3 sm:grid-cols-4">
         <div className="sm:col-span-2">
           <Input
@@ -120,7 +139,11 @@ export function TransactionsClient({
 
                 <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                   <span className="text-base font-extrabold tabular-nums">
-                    {tx.type === "income" ? "+" : "-"}
+                    {tx.type === "income"
+                      ? "+"
+                      : tx.type === "transfer"
+                        ? "⇄ "
+                        : "-"}
                     {formatMinorCurrency(tx.amount_minor, tx.currency)}
                   </span>
                   <Link
@@ -129,14 +152,11 @@ export function TransactionsClient({
                   >
                     Edit
                   </Link>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleDelete(tx.id)}
-                  >
-                    Delete
-                  </Button>
+                  <ConfirmButton
+                    ariaLabel={`Delete ${tx.merchant_or_title}`}
+                    busy={deletingId === tx.id}
+                    onConfirm={() => handleDelete(tx.id)}
+                  />
                 </div>
               </li>
             ))}

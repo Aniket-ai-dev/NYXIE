@@ -9,6 +9,7 @@ import {
 } from "@/services/database/harness";
 import {
   enqueueNotificationJob,
+  getNotificationPreferences,
   saveNotificationPreferences,
 } from "@/modules/notifications/scheduler";
 import type { NotificationJobRow } from "@/modules/notifications/types";
@@ -390,6 +391,18 @@ describe("Notifications, Push Subscriptions, Test Push & Cron API integration", 
       })
     );
 
+    const basePrefs = await getNotificationPreferences(userA.id);
+    await saveNotificationPreferences(userA.id, {
+      push_enabled: true,
+      in_app_enabled: basePrefs.in_app_enabled,
+      quiet_hours_enabled: false,
+      quiet_start_local: basePrefs.quiet_start_local,
+      quiet_end_local: basePrefs.quiet_end_local,
+      timezone: basePrefs.timezone,
+      daily_summary_enabled: basePrefs.daily_summary_enabled,
+      daily_summary_time_local: basePrefs.daily_summary_time_local,
+      category_settings: basePrefs.category_settings,
+    });
     await enqueueNotificationJob({
       userId: userA.id,
       category: "task",

@@ -56,6 +56,13 @@ describe.skipIf(!hasFirestoreEmulator)(
             .doc("users/alice/push_subscriptions/p1")
             .set({ endpoint: "https://fcm.googleapis.com/fcm/send/abc" });
           await db.doc("users/alice/wallets/w1").set({ current_balance_minor: 1000 });
+          await db.doc("users/alice/daily_logs/2027-01-02").set({ log_date_local: "2027-01-02" });
+          await db.doc("users/alice/reviews/weekly_2026-W53").set({ kind: "weekly" });
+          await db.doc("users/alice/joy_items/j1").set({ title: "Learn baking" });
+          await db.doc("users/alice/travel_items/tr1").set({ destination: "Kyoto" });
+          await db.doc("users/alice/future_letters/fl1").set({ ciphertext: "secret" });
+          await db.doc("users/alice/savings_goals/sg1").set({ title: "Emergency" });
+          await db.doc("users/alice/savings_contributions/sc1").set({ kind: "earmark" });
           await db.doc("notification_jobs/j1").set({ user_id: "alice", status: "pending" });
           await db.doc("_rate_limits/abc").set({ count: 1 });
         });
@@ -70,13 +77,20 @@ describe.skipIf(!hasFirestoreEmulator)(
         await assertSucceeds(aliceDb.doc("users/alice/ai_usage_logs/u1").get());
         await assertSucceeds(aliceDb.doc("users/alice/meta/profile").get());
         await assertSucceeds(aliceDb.doc("users/alice/wallets/w1").get());
+        await assertSucceeds(aliceDb.doc("users/alice/daily_logs/2027-01-02").get());
+        await assertSucceeds(aliceDb.doc("users/alice/reviews/weekly_2026-W53").get());
+        await assertSucceeds(aliceDb.doc("users/alice/joy_items/j1").get());
+        await assertSucceeds(aliceDb.doc("users/alice/travel_items/tr1").get());
+        await assertSucceeds(aliceDb.doc("users/alice/savings_goals/sg1").get());
+        await assertSucceeds(aliceDb.doc("users/alice/savings_contributions/sc1").get());
         await assertSucceeds(aliceDb.doc("notification_jobs/j1").get());
 
-        // Owner cannot read unknown meta keys or server-only secret/infra collections
+        // Owner cannot read unknown meta keys or server-only secret/infra collections (incl. Q2 future_letters)
         await assertFails(aliceDb.doc("users/alice/meta/unknown_secret").get());
         await assertFails(aliceDb.doc("users/alice/_idempotency/k1").get());
         await assertFails(aliceDb.doc("users/alice/ai_connections/google").get());
         await assertFails(aliceDb.doc("users/alice/push_subscriptions/p1").get());
+        await assertFails(aliceDb.doc("users/alice/future_letters/fl1").get());
         await assertFails(aliceDb.doc("_rate_limits/abc").get());
 
         // Owner cannot write/update/delete ANY collection directly from client
@@ -107,6 +121,21 @@ describe.skipIf(!hasFirestoreEmulator)(
           aliceDb.doc("users/alice/tasks/t2").set({ title: "Bypass" })
         );
         await assertFails(
+          aliceDb.doc("users/alice/daily_logs/2027-01-03").set({ log_date_local: "2027-01-03" })
+        );
+        await assertFails(
+          aliceDb.doc("users/alice/reviews/weekly_2027-W01").set({ kind: "weekly" })
+        );
+        await assertFails(
+          aliceDb.doc("users/alice/future_letters/fl2").set({ ciphertext: "forged" })
+        );
+        await assertFails(
+          aliceDb.doc("users/alice/savings_goals/sg2").set({ title: "Forged" })
+        );
+        await assertFails(
+          aliceDb.doc("users/alice/savings_contributions/sc2").set({ kind: "transfer" })
+        );
+        await assertFails(
           aliceDb.doc("users/alice/unknown_col/x1").set({ bad: true })
         );
         await assertFails(
@@ -119,6 +148,11 @@ describe.skipIf(!hasFirestoreEmulator)(
         // Cross-user isolation
         await assertFails(bobDb.doc("users/alice/tasks/t1").get());
         await assertFails(bobDb.doc("users/alice/wallets/w1").get());
+        await assertFails(bobDb.doc("users/alice/daily_logs/2027-01-02").get());
+        await assertFails(bobDb.doc("users/alice/reviews/weekly_2026-W53").get());
+        await assertFails(bobDb.doc("users/alice/future_letters/fl1").get());
+        await assertFails(bobDb.doc("users/alice/savings_goals/sg1").get());
+        await assertFails(bobDb.doc("users/alice/savings_contributions/sc1").get());
         await assertFails(bobDb.doc("users/alice/audit_logs/a1").get());
         await assertFails(bobDb.doc("users/alice/meta/profile").get());
         await assertFails(bobDb.doc("notification_jobs/j1").get());

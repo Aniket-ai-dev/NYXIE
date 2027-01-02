@@ -18,7 +18,7 @@ export function NutritionGoalsClient({ goals }: { goals: NutritionGoalsRow }) {
   const [carbs, setCarbs] = useState(String(goals.daily_carbs_g));
   const [fat, setFat] = useState(String(goals.daily_fat_g));
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ text: string; tone: "success" | "error" } | null>(null);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -35,11 +35,17 @@ export function NutritionGoalsClient({ goals }: { goals: NutritionGoalsRow }) {
           daily_fat_g: Number(fat) || 0,
         }),
       });
-      if (!res.ok) throw new Error("Failed to save targets.");
-      setMessage("Daily nutrition targets updated.");
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(json.error ?? "Failed to save targets.");
+      }
+      setMessage({ text: "Daily nutrition targets updated.", tone: "success" });
       router.refresh();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : "Could not save targets.");
+      setMessage({
+        text: err instanceof Error ? err.message : "Could not save targets.",
+        tone: "error",
+      });
     } finally {
       setSaving(false);
     }
@@ -49,7 +55,9 @@ export function NutritionGoalsClient({ goals }: { goals: NutritionGoalsRow }) {
     <EditorialCard>
       <h2 className="text-lg font-semibold">Configurable Daily Targets</h2>
       <form onSubmit={handleSave} className="mt-4 space-y-4">
-        {message ? <StatusBanner tone="info" message={message} /> : null}
+        {message ? (
+          <StatusBanner tone={message.tone} message={message.text} />
+        ) : null}
         <div className="grid gap-3 sm:grid-cols-4">
           <div>
             <Label htmlFor="goal-kcal">Calories (kcal)</Label>

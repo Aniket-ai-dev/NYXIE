@@ -107,6 +107,8 @@ export function TransactionForm({
   );
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
 
+  const activeCurrency = existing?.currency ?? currency;
+
   const {
     register,
     handleSubmit,
@@ -118,16 +120,18 @@ export function TransactionForm({
       type: existing?.type ?? "expense",
       status: existing?.status ?? "actual",
       amountMajor: existing
-        ? minorToDecimalInput(existing.amount_minor, existing.currency)
+        ? minorToDecimalInput(existing.amount_minor, activeCurrency)
         : "",
-      currency: existing?.currency ?? currency,
+      currency: activeCurrency,
       merchant_or_title: existing?.merchant_or_title ?? "",
-      category_name: existing?.category_name ?? "Groceries",
+      category_name: existing?.category_name ?? "General",
       payment_method: existing?.payment_method ?? "upi",
       wallet_id: existing?.wallet_id ?? wallets[0]?.id ?? "",
       destination_wallet_id:
         existing?.destination_wallet_id ?? wallets[1]?.id ?? "",
-      budget_id: existing?.budget_id ?? budgets[0]?.id ?? "",
+      budget_id:
+        existing?.budget_id ??
+        (existing && existing.type !== "expense" ? "" : budgets[0]?.id ?? ""),
       occurred_date: (existing?.occurred_at ?? new Date().toISOString()).slice(
         0,
         10
@@ -183,7 +187,8 @@ export function TransactionForm({
           values.type === "transfer"
             ? values.destination_wallet_id || null
             : null,
-        budget_id: values.budget_id || null,
+        budget_id:
+          values.type === "expense" ? values.budget_id || null : null,
         occurred_at: occurredAtIso,
         notes: values.notes,
         receipt_path: receiptPath,
@@ -247,7 +252,7 @@ export function TransactionForm({
             </Select>
           </div>
           <div>
-            <Label htmlFor="amountMajor">Amount ({currency})</Label>
+            <Label htmlFor="amountMajor">Amount ({activeCurrency})</Label>
             <Input
               id="amountMajor"
               inputMode="decimal"

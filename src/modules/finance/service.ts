@@ -3,12 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isFirebaseConfigured, isLocalHarnessAllowed } from "@/lib/env";
-import { getAdminDb } from "@/lib/firebase/admin";
+import { getAdminDb, getAdminStorage } from "@/lib/firebase/admin";
 import {
   idempotencyDoc,
+  readIdempotencyRecord,
   runIdempotentCreate,
   userCollection,
+  writeIdempotencyRecord,
 } from "@/lib/firebase/firestore";
+import { computeChangedFields } from "@/lib/offline/conflict";
 import { addMinor, subtractMinor, sumMinor } from "@/lib/money";
 import { recordAuditLog } from "@/lib/security/audit";
 import { AppHttpError, sanitizePlainText } from "@/lib/security/sanitize";
@@ -121,14 +124,43 @@ function tryDeleteLocalReceiptFile(
   }
 }
 
+async function tryDeleteFirebaseReceiptFile(
+  userId: string,
+  receiptPath?: string | null
+): Promise<void> {
+  if (!receiptPath || !isFirebaseConfigured()) return;
+  try {
+    if (
+      !receiptPath.startsWith(`receipts/${userId}/`) ||
+      receiptPath.includes("..") ||
+      receiptPath.includes("\\")
+    ) {
+      return;
+    }
+    const storage = getAdminStorage();
+    if (!storage) return;
+    await storage.bucket().file(receiptPath).delete({ ignoreNotFound: true });
+  } catch {
+    // Non-fatal orphan cleanup — never roll back deleted ledger entry
+  }
+}
+
 /**
  * Aggregates budget metrics separating actual spend from reserved and planned items.
+ * Strictly scopes to matching currency and inclusive period_start..period_end dates.
  */
 export function computeBudgetSnapshot(
   budget: BudgetRow,
   transactions: readonly TransactionRow[]
 ): BudgetSummarySnapshot {
-  const scoped = transactions.filter((t) => t.budget_id === budget.id);
+  const scoped = transactions.filter((t) => {
+    if (t.budget_id !== budget.id) return false;
+    if (t.currency !== budget.currency) return false;
+    const txDate = t.occurred_at.slice(0, 10);
+    if (budget.period_start && txDate < budget.period_start) return false;
+    if (budget.period_end && txDate > budget.period_end) return false;
+    return true;
+  });
 
   const actualSpendMinor = sumMinor(
     scoped
@@ -389,7 +421,7 @@ export async function deleteWallet(
     const ref = userCollection(db, userId, "wallets").doc(walletId);
     const snap = await ref.get();
     if (!snap.exists) throw new AppHttpError("Wallet not found", 404, "NOT_FOUND");
-    const [srcTx, dstTx] = await Promise.all([
+    const [srcTx, dstTx, recRef, listRef] = await Promise.all([
       userCollection(db, userId, "transactions")
         .where("wallet_id", "==", walletId)
         .limit(1)
@@ -398,12 +430,20 @@ export async function deleteWallet(
         .where("destination_wallet_id", "==", walletId)
         .limit(1)
         .get(),
+      userCollection(db, userId, "recurring_transactions")
+        .where("wallet_id", "==", walletId)
+        .limit(1)
+        .get(),
+      userCollection(db, userId, "shopping_lists")
+        .where("target_wallet_id", "==", walletId)
+        .limit(1)
+        .get(),
     ]);
-    if (!srcTx.empty || !dstTx.empty) {
+    if (!srcTx.empty || !dstTx.empty || !recRef.empty || !listRef.empty) {
       throw new AppHttpError(
-        "This wallet has linked transactions. Archive it instead of deleting.",
+        "This wallet has linked transactions, recurring rules, or shopping lists. Archive it instead of deleting.",
         409,
-        "WALLET_IN_USE"
+        "WALLET_INUSE"
       );
     }
     await ref.delete();
@@ -420,14 +460,21 @@ export async function deleteWallet(
     }
     const transactions = (state.collections.transactions ??
       []) as unknown as TransactionRow[];
-    const inUse = transactions.some(
-      (t) =>
-        t.user_id === userId &&
-        (t.wallet_id === walletId || t.destination_wallet_id === walletId)
-    );
+    const recurring = (state.collections.recurring_transactions ??
+      []) as unknown as RecurringTransactionRow[];
+    const lists = (state.collections.shopping_lists ??
+      []) as unknown as Array<{ user_id: string; target_wallet_id?: string | null }>;
+    const inUse =
+      transactions.some(
+        (t) =>
+          t.user_id === userId &&
+          (t.wallet_id === walletId || t.destination_wallet_id === walletId)
+      ) ||
+      recurring.some((r) => r.user_id === userId && r.wallet_id === walletId) ||
+      lists.some((l) => l.user_id === userId && l.target_wallet_id === walletId);
     if (inUse) {
       throw new AppHttpError(
-        "This wallet has linked transactions. Archive it instead of deleting.",
+        "This wallet has linked transactions, recurring rules, or shopping lists. Archive it instead of deleting.",
         409,
         "WALLET_IN_USE"
       );
@@ -717,13 +764,33 @@ export async function deleteBudget(
     const ref = userCollection(db, userId, "budgets").doc(budgetId);
     const snap = await ref.get();
     if (!snap.exists) throw new AppHttpError("Budget not found", 404);
-    const catsSnap = await userCollection(db, userId, "budget_categories")
-      .where("budget_id", "==", budgetId)
-      .get();
-    const batch = db.batch();
-    catsSnap.docs.forEach((d) => batch.delete(d.ref));
-    batch.delete(ref);
-    await batch.commit();
+    const [catsSnap, txSnap, recSnap, listSnap] = await Promise.all([
+      userCollection(db, userId, "budget_categories")
+        .where("budget_id", "==", budgetId)
+        .get(),
+      userCollection(db, userId, "transactions")
+        .where("budget_id", "==", budgetId)
+        .get(),
+      userCollection(db, userId, "recurring_transactions")
+        .where("budget_id", "==", budgetId)
+        .get(),
+      userCollection(db, userId, "shopping_lists")
+        .where("target_budget_id", "==", budgetId)
+        .get(),
+    ]);
+    const ops: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
+    catsSnap.docs.forEach((d) => ops.push((b) => b.delete(d.ref)));
+    txSnap.docs.forEach((d) => ops.push((b) => b.update(d.ref, { budget_id: null })));
+    recSnap.docs.forEach((d) => ops.push((b) => b.update(d.ref, { budget_id: null })));
+    listSnap.docs.forEach((d) =>
+      ops.push((b) => b.update(d.ref, { target_budget_id: null }))
+    );
+    ops.push((b) => b.delete(ref));
+    for (let i = 0; i < ops.length; i += 450) {
+      const batch = db.batch();
+      ops.slice(i, i + 450).forEach((fn) => fn(batch));
+      await batch.commit();
+    }
     return;
   }
 
@@ -744,16 +811,34 @@ export async function deleteBudget(
   ) as boolean;
 
   if (!removed) throw new AppHttpError("Budget not found", 404);
-  mutateHarnessCollection<BudgetCategoryRow>(
-    "budget_categories",
-    userId,
-    (allRows) => ({
-      nextRows: allRows.filter(
-        (c) => !(c.budget_id === budgetId && c.user_id === userId)
-      ),
-      result: true,
-    })
-  );
+  mutateHarnessState((state) => {
+    const cats = (state.collections.budget_categories ??
+      []) as unknown as BudgetCategoryRow[];
+    state.collections.budget_categories = cats.filter(
+      (c) => !(c.budget_id === budgetId && c.user_id === userId)
+    ) as unknown as Array<Record<string, unknown>>;
+    const txs = (state.collections.transactions ??
+      []) as unknown as TransactionRow[];
+    state.collections.transactions = txs.map((t) =>
+      t.user_id === userId && t.budget_id === budgetId
+        ? { ...t, budget_id: null }
+        : t
+    ) as unknown as Array<Record<string, unknown>>;
+    const recs = (state.collections.recurring_transactions ??
+      []) as unknown as RecurringTransactionRow[];
+    state.collections.recurring_transactions = recs.map((r) =>
+      r.user_id === userId && r.budget_id === budgetId
+        ? { ...r, budget_id: null }
+        : r
+    ) as unknown as Array<Record<string, unknown>>;
+    const lists = (state.collections.shopping_lists ??
+      []) as unknown as Array<{ user_id: string; target_budget_id?: string | null }>;
+    state.collections.shopping_lists = lists.map((l) =>
+      l.user_id === userId && l.target_budget_id === budgetId
+        ? { ...l, target_budget_id: null }
+        : l
+    ) as unknown as Array<Record<string, unknown>>;
+  });
 }
 
 export interface TransactionFilters {
@@ -1140,8 +1225,11 @@ export async function updateTransaction(
     notes: string;
     receipt_path: string | null;
     occurred_at: string;
-  }>
+    expected_updated_at?: string;
+  }>,
+  idempotencyKey?: string | null
 ): Promise<TransactionRow> {
+  const { expected_updated_at: expectedUpdatedAt, ...cleanPatchInput } = patch;
   const now = new Date().toISOString();
   if (patch.receipt_path !== undefined) {
     assertOwnedReceiptPath(userId, patch.receipt_path);
@@ -1210,12 +1298,39 @@ export async function updateTransaction(
     if (!db) throw new AppHttpError("Firestore unavailable", 503);
 
     const updated = await db.runTransaction(async (tx) => {
+      const idem = await readIdempotencyRecord(
+        tx,
+        db,
+        userId,
+        `transactions:patch:${txId}`,
+        idempotencyKey
+      );
+      if (idem?.response) {
+        const cached = idem.response as TransactionRow;
+        return { existing: cached, nextRow: cached, deduplicated: true };
+      }
       const txRef = userCollection(db, userId, "transactions").doc(txId);
       const txSnap = await tx.get(txRef);
       if (!txSnap.exists) {
         throw new AppHttpError("Transaction not found.", 404, "NOT_FOUND");
       }
       const existing = txSnap.data() as TransactionRow;
+      if (expectedUpdatedAt && existing.updated_at !== expectedUpdatedAt) {
+        throw new AppHttpError(
+          "Transaction changed on another device. Wallet balances were not modified.",
+          409,
+          "EDIT_CONFLICT",
+          undefined,
+          {
+            serverVersion: existing as unknown as Record<string, unknown>,
+            clientPatch: cleanPatchInput as Record<string, unknown>,
+            changedFields: computeChangedFields(
+              existing as unknown as Record<string, unknown>,
+              cleanPatchInput as Record<string, unknown>
+            ),
+          }
+        );
+      }
       const nextRow = mergeRow(existing);
 
       // Validate referenced wallet/budget existence strictly inside transaction (FIX-009).
@@ -1280,8 +1395,23 @@ export async function updateTransaction(
       }
 
       tx.set(txRef, nextRow);
-      return { existing, nextRow };
+      writeIdempotencyRecord(
+        tx,
+        db,
+        userId,
+        `transactions:patch:${txId}`,
+        "PATCH",
+        "transactions",
+        txId,
+        idempotencyKey,
+        nextRow
+      );
+      return { existing, nextRow, deduplicated: false };
     });
+
+    if (updated.deduplicated) {
+      return updated.nextRow;
+    }
 
     await recordAuditLog({
       userId,
@@ -1313,6 +1443,22 @@ export async function updateTransaction(
     const existing = txRows.find((r) => r.id === txId && r.user_id === userId);
     if (!existing) {
       throw new AppHttpError("Transaction not found.", 404, "NOT_FOUND");
+    }
+    if (expectedUpdatedAt && existing.updated_at !== expectedUpdatedAt) {
+      throw new AppHttpError(
+        "Transaction changed on another device. Wallet balances were not modified.",
+        409,
+        "EDIT_CONFLICT",
+        undefined,
+        {
+          serverVersion: existing as unknown as Record<string, unknown>,
+          clientPatch: cleanPatchInput as Record<string, unknown>,
+          changedFields: computeChangedFields(
+            existing as unknown as Record<string, unknown>,
+            cleanPatchInput as Record<string, unknown>
+          ),
+        }
+      );
     }
     const nextRow = mergeRow(existing);
 
@@ -1394,14 +1540,23 @@ export async function updateTransaction(
 
 export async function deleteTransaction(
   userId: string,
-  txId: string
+  txId: string,
+  idempotencyKey?: string | null
 ): Promise<void> {
   if (isFirebaseConfigured()) {
     const db = getAdminDb();
     if (!db) throw new AppHttpError("Firestore unavailable", 503);
     const now = new Date().toISOString();
 
-    await db.runTransaction(async (tx) => {
+    const deleted = await db.runTransaction(async (tx) => {
+      const idem = await readIdempotencyRecord(
+        tx,
+        db,
+        userId,
+        `transactions:delete:${txId}`,
+        idempotencyKey
+      );
+      if (idem) return null;
       const txRef = userCollection(db, userId, "transactions").doc(txId);
       const txSnap = await tx.get(txRef);
       if (!txSnap.exists) {
@@ -1423,7 +1578,22 @@ export async function deleteTransaction(
         }
       }
       tx.delete(txRef);
+      writeIdempotencyRecord(
+        tx,
+        db,
+        userId,
+        `transactions:delete:${txId}`,
+        "DELETE",
+        "transactions",
+        txId,
+        idempotencyKey,
+        { deleted: true }
+      );
+      return existing;
     });
+
+    if (!deleted) return;
+    await tryDeleteFirebaseReceiptFile(userId, deleted.receipt_path);
 
     await recordAuditLog({
       userId,

@@ -9,11 +9,11 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { user } = await requireApiContext(request);
+    const { user, idempotencyKey } = await requireApiContext(request);
     const { id } = await context.params;
     const body = await request.json();
     const parsed = updateTaskSchema.parse(body);
-    const task = await updateTask(user.id, id, parsed);
+    const task = await updateTask(user.id, id, parsed, idempotencyKey);
     return NextResponse.json({ task });
   } catch (error) {
     return toSafeErrorResponse(error);
@@ -25,9 +25,9 @@ export async function DELETE(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { user } = await requireApiContext(request);
+    const { user, idempotencyKey } = await requireApiContext(request);
     const { id } = await context.params;
-    await deleteTask(user.id, id);
+    await deleteTask(user.id, id, idempotencyKey);
     return NextResponse.json({ deleted: true });
   } catch (error) {
     return toSafeErrorResponse(error);

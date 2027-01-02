@@ -1,4 +1,5 @@
 import type { ModuleKey } from "@/lib/config";
+import type { DashboardWidgetPref } from "@/lib/dashboard/widgets";
 
 export type EnabledModulesMap = Record<ModuleKey, boolean>;
 
@@ -21,6 +22,9 @@ export interface UserPreferencesRow {
   sleep_time_local: string;
   monthly_budget_target_minor: number;
   enabled_modules: EnabledModulesMap;
+  dashboard_widgets?: DashboardWidgetPref[];
+  weekly_review_day?: number;
+  weekly_review_time_local?: string;
   created_at: string;
   updated_at: string;
 }

@@ -486,20 +486,84 @@ export function BrutalBottomSheet({
   title: string;
   children: React.ReactNode;
 }) {
+  const panelRef = React.useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = React.useRef<HTMLElement | null>(null);
+  const onCloseRef = React.useRef(onClose);
+  React.useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
   React.useEffect(() => {
     if (!open) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const getFocusable = () => {
+      const root = panelRef.current;
+      if (!root) return [] as HTMLElement[];
+      return Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+    };
+
+    const rafId = window.requestAnimationFrame(() => {
+      const focusable = getFocusable();
+      (focusable[0] ?? panelRef.current)?.focus();
+    });
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === "Tab") {
+        const focusable = getFocusable();
+        if (!focusable.length) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusable[0]!;
+        const last = focusable[focusable.length - 1]!;
+        if (e.shiftKey) {
+          if (
+            document.activeElement === first ||
+            !panelRef.current?.contains(document.activeElement)
+          ) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (
+          document.activeElement === last ||
+          !panelRef.current?.contains(document.activeElement)
+        ) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = prevOverflow;
+      if (previousFocusRef.current?.isConnected) {
+        previousFocusRef.current.focus();
+      }
+    };
+  }, [open]);
 
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center md:items-center md:p-4"
+      className="fixed inset-0 z-[60] flex items-end justify-center md:items-center md:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -508,7 +572,11 @@ export function BrutalBottomSheet({
         className="fixed inset-0 bg-[#111111]/55"
         onClick={onClose}
       />
-      <div className="relative z-10 w-full max-h-[85vh] overflow-y-auto rounded-t-[24px] border-t-2 border-x-2 border-[var(--border-ink)] bg-[var(--surface-card)] p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] text-[var(--text-primary)] shadow-[0_-4px_0_var(--shadow-ink)] md:max-w-lg md:rounded-[24px] md:border-2 md:pb-5 md:shadow-[5px_5px_0_var(--shadow-ink)]">
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        className="relative z-10 w-full max-h-[85vh] overflow-y-auto rounded-t-[24px] border-t-2 border-x-2 border-[var(--border-ink)] bg-[var(--surface-card)] p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] text-[var(--text-primary)] shadow-[0_-4px_0_var(--shadow-ink)] md:max-w-lg md:rounded-[24px] md:border-2 md:pb-5 md:shadow-[5px_5px_0_var(--shadow-ink)] focus:outline-none"
+      >
         <div className="mx-auto mb-3 h-1.5 w-12 rounded-full bg-[var(--text-muted)]/40 md:hidden" />
         <div className="mb-4 flex items-center justify-between gap-2">
           <h2 className="text-lg font-extrabold tracking-tight">{title}</h2>
@@ -524,5 +592,64 @@ export function BrutalBottomSheet({
         {children}
       </div>
     </div>
+  );
+}
+
+export function ConfirmButton({
+  label = "Delete",
+  confirmLabel = "Confirm",
+  ariaLabel,
+  busy = false,
+  onConfirm,
+}: {
+  label?: string;
+  confirmLabel?: string;
+  ariaLabel?: string;
+  busy?: boolean;
+  onConfirm: () => void | Promise<void>;
+}) {
+  const [armed, setArmed] = React.useState(false);
+
+  if (!armed) {
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={busy}
+        aria-label={ariaLabel ?? label}
+        onClick={() => setArmed(true)}
+      >
+        {label}
+      </Button>
+    );
+  }
+
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <Button
+        type="button"
+        variant="danger"
+        size="sm"
+        disabled={busy}
+        aria-label={`Confirm ${ariaLabel ?? label}`}
+        onClick={async () => {
+          await onConfirm();
+          setArmed(false);
+        }}
+      >
+        {busy ? "Working..." : confirmLabel}
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={busy}
+        aria-label={`Cancel ${ariaLabel ?? label}`}
+        onClick={() => setArmed(false)}
+      >
+        Cancel
+      </Button>
+    </span>
   );
 }

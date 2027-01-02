@@ -702,6 +702,7 @@ describe("NYXIE Remediated Security & Invariant Verification", () => {
       merchant_or_title: "Planned Bill",
       notes: "",
       source_module: "manual",
+      occurred_at: "2026-12-12T10:00:00.000Z",
     });
     const { transaction: actualTx } = await createTransaction(USER_A.id, {
       wallet_id: w1.id,
@@ -715,6 +716,7 @@ describe("NYXIE Remediated Security & Invariant Verification", () => {
       merchant_or_title: "Actual Lunch",
       notes: "",
       source_module: "manual",
+      occurred_at: "2026-12-15T10:00:00.000Z",
     });
     const snap = computeBudgetSnapshot(b, await listTransactions(USER_A.id));
     expect(snap.actualSpendMinor).toBe(15000);

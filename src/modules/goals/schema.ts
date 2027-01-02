@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { entityIdSchema } from "@/lib/validation/ids";
 
 export const createGoalSchema = z.object({
   title: z.string().trim().min(1).max(160),
@@ -34,6 +35,6 @@ export const createMilestoneSchema = z.object({
 });
 
 export const toggleMilestoneSchema = z.object({
-  milestoneId: z.string().uuid(),
+  milestoneId: entityIdSchema,
   is_completed: z.boolean(),
 });

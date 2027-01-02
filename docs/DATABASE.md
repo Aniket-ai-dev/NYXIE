@@ -117,3 +117,20 @@ Firestore does not automatically cascade deletes across nested subcollections wh
 1. Introduce top-level `/workspaces/{workspaceId}` and `/workspace_members/{workspaceId_uid}` (`role`, `uid`).
 2. Update `firestore.rules` with a helper `isWorkspaceMember(workspaceId)` checking `exists(/databases/$(database)/documents/workspace_members/$(workspaceId + '_' + request.auth.uid))`.
 3. Move shared domains (`budgets`, `wallets`, `shopping_lists`, `meals`, `tasks`) cleanly under `/workspaces/{workspaceId}/...` while keeping personal credentials (`ai_connections`, `profiles`, `push_subscriptions`) strictly under `/users/{uid}/...`.
+
+
+## v3.1 Evolution Subcollections & Extensions (Phases 1A–5)
+
+No new top-level Firestore collections were introduced. All additions live strictly under `/users/{uid}/`:
+
+- `meta/preferences`: optional presentation-only `dashboard_widgets` (`top3`, `schedule`, `habits`, `wellness`, `checkout`, `secondary`), plus `weekly_review_day` (default `0` Sunday, independent of `week_starts_on`) and `weekly_review_time_local`.
+- `meta/ai_preferences`: optional default-OFF `consent_scopes` (`nutrition`, `wellness`, `reflections`, `finance`).
+- `daily_logs/{YYYY-MM-DD}`: `top_3_task_ids`, `carried_over_from`, `wellness` (`sleep_minutes`, `exercise_minutes`, `reading_minutes`, `mindfulness_minutes`), mood & Daily Check-Out reflections. Owner read-only; server writes only.
+- `nutrition_logs/{YYYY-MM-DD}`: strictly macros + `water_ml` + `notes` (never unrelated lifestyle metrics).
+- `reviews/{weekly_YYYY-Www|monthly_YYYY-MM}`: immutable ISO Monday–Sunday period bounds (`period_start_local`, `period_end_local`, `period_timezone`), grounded `metrics_snapshot`, ratings, and reflections. Owner read-only.
+- `joy_items/{id}` & `travel_items/{id}`: Joy List (27 Things) and Travel Bucket List. Owner read-only.
+- `future_letters/{id}`: server-envelope AES-256-GCM ciphertext (`allow read, write: if false`).
+- `savings_goals/{id}`: cached `earmarked_minor` / `transferred_minor` projections rebuilt from the immutable ledger.
+- `savings_contributions/{id}`: immutable append-only ledger (`earmark`, `earmark_reversal`, `transfer`, `transfer_reversal`). Actual transfers create one linked `transactions` record (`type: "transfer"`, `source_module: "savings"`, `source_id: contributionId`).
+- `_idempotency/{sha256}`: extended to `POST`/`PATCH`/`DELETE` with 30-day `expiresAt` ISO timestamp.
+- Composite index added in `firestore.indexes.json`: `savings_contributions(goal_id ASC, created_at DESC)`.

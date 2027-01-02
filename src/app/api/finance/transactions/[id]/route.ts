@@ -30,14 +30,14 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { user } = await requireApiContext(request, {
+    const { user, idempotencyKey } = await requireApiContext(request, {
       rateLimitKey: "finance:tx-patch",
       limit: 60,
     });
     const { id } = await context.params;
     const body = await request.json();
     const parsed = updateTransactionSchema.parse(body);
-    const transaction = await updateTransaction(user.id, id, parsed);
+    const transaction = await updateTransaction(user.id, id, parsed, idempotencyKey);
     return NextResponse.json({ transaction });
   } catch (error) {
     return toSafeErrorResponse(error);
@@ -49,9 +49,9 @@ export async function DELETE(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { user } = await requireApiContext(request);
+    const { user, idempotencyKey } = await requireApiContext(request);
     const { id } = await context.params;
-    await deleteTransaction(user.id, id);
+    await deleteTransaction(user.id, id, idempotencyKey);
     return NextResponse.json({ deleted: true });
   } catch (error) {
     return toSafeErrorResponse(error);

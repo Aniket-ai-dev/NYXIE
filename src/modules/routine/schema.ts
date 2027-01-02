@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isValidIanaTimezone } from "@/lib/date";
+import { entityIdSchema } from "@/lib/validation/ids";
 import { isValidRRule } from "./rrule";
 
 export const rruleStringSchema = z
@@ -52,8 +53,10 @@ export const createTaskSchema = z.object({
 });
 
 export const updateTaskSchema = createTaskSchema.partial().extend({
+  append_note: z.string().trim().max(500).optional(),
   snoozed_until: z.string().datetime().nullable().optional(),
   completed_at: z.string().datetime().nullable().optional(),
+  expected_updated_at: z.string().datetime().optional(),
 });
 
 export const createRoutineSchema = z.object({
@@ -81,7 +84,7 @@ export const createRoutineItemSchema = z.object({
 });
 
 export const updateRoutineItemSchema = createRoutineItemSchema.partial().extend({
-  itemId: z.string().uuid(),
+  itemId: entityIdSchema,
   last_completed_date_local: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -112,7 +115,7 @@ export const createReminderSchema = z.object({
   rrule_text: rruleStringSchema.nullable().optional(),
   timezone: timezoneSchema.default("Asia/Kolkata"),
   related_entity_type: z.string().trim().max(60).nullable().optional(),
-  related_entity_id: z.string().uuid().nullable().optional(),
+  related_entity_id: entityIdSchema.nullable().optional(),
 });
 
 export const updateReminderSchema = createReminderSchema.partial().extend({

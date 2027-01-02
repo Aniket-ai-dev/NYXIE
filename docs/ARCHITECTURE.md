@@ -2,7 +2,7 @@
 
 ## 1. Overview & Product Principles
 
-**Personal Life OS** (default configurable brand: `"Antigravity Life OS"`, centralized in `src/lib/config.ts`) is a responsive, installable Progressive Web App (PWA) built as a **modular monolith** in Next.js App Router. It unifies personal finance, monthly ration & grocery planning, optional nutrition tracking, daily routines & tasks, notifications, habits, personal goals, and an optional BYOK AI assistant.
+**NYXIE** (default configurable brand: `"NYXIE"`, centralized in `src/lib/config.ts`) is a responsive, installable Progressive Web App (PWA) built as a **modular monolith** in Next.js App Router. It unifies personal finance, monthly ration & grocery planning, optional nutrition tracking, daily routines & tasks, notifications, habits, personal goals, and an optional BYOK AI assistant.
 
 ### Core Architectural Invariants
 1. **Manual-First Guarantee:** Every domain feature works 100% deterministically without an AI provider key or network AI access. AI is strictly additive and optional.
@@ -54,7 +54,7 @@ src/
     habits/                  # Boolean/numeric/duration habits, streaks, logs
     goals/                   # Goals, milestones, progress history
     notifications/           # Notification jobs, quiet hours, deduplication, Web Push
-    ai/                      # Provider factory, 13 structured tools, confirmation guardrails
+    ai/                      # Provider factory, 69 structured tool schemas, local parser, confirmation guardrails
   services/
     database/                # Identity repository & local dev/test harness adapter
     auth/                    # Session cookie helpers (`getAuthenticatedUser`) & server actions
@@ -118,7 +118,7 @@ docs/
 ## 6. Design System & Performance Architecture
 
 - **Theme Tokens (`src/styles/globals.css`):** Light-first editorial palette using CSS custom properties:
-  - `--color-brand-primary: #A93420` (burnt orange)
+  - `--color-brand-primary: #F4D738` (Neo-Brutalist Lemon Yellow; dark ink `#111111`, warm cream canvas `#FAF6EE`)
   - `--color-brand-coral: #E45B3F`
   - `--color-brand-peach: #F49A72`
   - `--color-surface-cream: #F5E8DC`

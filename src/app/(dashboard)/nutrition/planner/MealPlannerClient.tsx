@@ -29,9 +29,9 @@ export function MealPlannerClient({
   const [title, setTitle] = useState("");
   const [slot, setSlot] = useState<MealSlot>("lunch");
   const [plannedDate, setPlannedDate] = useState(todayLocal);
-  const [ingredientsText, setIngredientsText] = useState(
-    "Rice:250:g, Toor Dal:100:g"
-  );
+  const [ingredients, setIngredients] = useState<
+    Array<{ name: string; quantity: string; unit: "kg" | "g" | "litre" | "ml" | "packet" | "piece" | "dozen" | "custom" }>
+  >([{ name: "", quantity: "1", unit: "g" }]);
   const activeLists = shoppingLists.filter((l) => l.status !== "purchased");
   const [targetListId, setTargetListId] = useState(activeLists[0]?.id ?? "");
   const [saving, setSaving] = useState(false);
@@ -45,18 +45,13 @@ export function MealPlannerClient({
     setSaving(true);
     setStatusMsg(null);
     try {
-      const parsedIngredients = ingredientsText
-        .split(",")
-        .map((chunk) => chunk.trim())
-        .filter(Boolean)
-        .map((chunk) => {
-          const [name, qtyStr, unitStr] = chunk.split(":").map((s) => s.trim());
-          return {
-            name: name || "Ingredient",
-            quantity: Number(qtyStr) || 1,
-            unit: (unitStr as "kg" | "g" | "litre" | "ml" | "packet" | "piece" | "dozen" | "custom") || "g",
-          };
-        });
+      const parsedIngredients = ingredients
+        .map((row) => ({
+          name: row.name.trim(),
+          quantity: Number(row.quantity) || 1,
+          unit: row.unit,
+        }))
+        .filter((row) => row.name.length > 0);
 
       const res = await apiMutate("/api/nutrition/meals", {
         method: "POST",
@@ -71,6 +66,7 @@ export function MealPlannerClient({
       });
       if (!res.ok) throw new Error(res.error ?? "Failed to save meal plan.");
       setTitle("");
+      setIngredients([{ name: "", quantity: "1", unit: "g" }]);
       setStatusTone("success");
       setStatusMsg("Meal added to planner.");
       router.refresh();
@@ -147,16 +143,95 @@ export function MealPlannerClient({
               />
             </div>
           </div>
-          <div>
-            <Label htmlFor="meal-ingredients">
-              Ingredients (comma-separated: Name:Qty:Unit)
-            </Label>
-            <Input
-              id="meal-ingredients"
-              value={ingredientsText}
-              onChange={(e) => setIngredientsText(e.target.value)}
-              placeholder="Basmati Rice:1:kg, Milk:1:litre"
-            />
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label>Ingredients</Label>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  setIngredients((prev) => [
+                    ...prev,
+                    { name: "", quantity: "1", unit: "g" },
+                  ])
+                }
+              >
+                + Add Ingredient
+              </Button>
+            </div>
+            <div className="space-y-2">
+              {ingredients.map((row, idx) => (
+                <div
+                  key={idx}
+                  className="grid grid-cols-[minmax(0,1fr)_88px_104px_auto] gap-2"
+                >
+                  <Input
+                    aria-label={`Ingredient ${idx + 1} name`}
+                    placeholder="Ingredient name (e.g. Basmati Rice)"
+                    value={row.name}
+                    onChange={(e) =>
+                      setIngredients((prev) =>
+                        prev.map((r, i) =>
+                          i === idx ? { ...r, name: e.target.value } : r
+                        )
+                      )
+                    }
+                  />
+                  <Input
+                    aria-label={`Ingredient ${idx + 1} quantity`}
+                    type="number"
+                    min="0.01"
+                    step="any"
+                    value={row.quantity}
+                    onChange={(e) =>
+                      setIngredients((prev) =>
+                        prev.map((r, i) =>
+                          i === idx ? { ...r, quantity: e.target.value } : r
+                        )
+                      )
+                    }
+                  />
+                  <Select
+                    aria-label={`Ingredient ${idx + 1} unit`}
+                    value={row.unit}
+                    onChange={(e) =>
+                      setIngredients((prev) =>
+                        prev.map((r, i) =>
+                          i === idx
+                            ? {
+                                ...r,
+                                unit: e.target.value as typeof row.unit,
+                              }
+                            : r
+                        )
+                      )
+                    }
+                  >
+                    <option value="g">g</option>
+                    <option value="kg">kg</option>
+                    <option value="ml">ml</option>
+                    <option value="litre">litre</option>
+                    <option value="packet">packet</option>
+                    <option value="piece">piece</option>
+                    <option value="dozen">dozen</option>
+                    <option value="custom">custom</option>
+                  </Select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={ingredients.length <= 1}
+                    aria-label={`Remove ingredient ${idx + 1}`}
+                    onClick={() =>
+                      setIngredients((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                  >
+                    ×
+                  </Button>
+                </div>
+              ))}
+            </div>
           </div>
           <div className="flex justify-end">
             <Button type="submit" disabled={saving}>

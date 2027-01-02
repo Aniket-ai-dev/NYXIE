@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { getLocalDateKey } from "@/lib/date";
+import { getLocalDateKey, localDateTimeToUtcIso } from "@/lib/date";
 import { isFirebaseConfigured, isLocalHarnessAllowed } from "@/lib/env";
 import { getAdminDb } from "@/lib/firebase/admin";
 import {
@@ -445,6 +445,36 @@ export async function listMealEntries(userId: string): Promise<MealEntryRow[]> {
   return getHarnessCollection<MealEntryRow>("meal_entries", userId).sort(
     (a, b) => b.logged_at.localeCompare(a.logged_at)
   );
+}
+
+/**
+ * Date-bounded meal entry query avoiding silent `.limit(100)` truncation on
+ * historical nutrition reports and daily wellness snapshots.
+ */
+export async function getMealEntriesForDateRange(
+  userId: string,
+  startDateLocal: string,
+  endDateLocal: string,
+  timezone: string
+): Promise<MealEntryRow[]> {
+  const startUtc = localDateTimeToUtcIso(startDateLocal, "00:00", timezone);
+  const endUtc = localDateTimeToUtcIso(endDateLocal, "23:59", timezone);
+  const endIso = new Date(new Date(endUtc).getTime() + 59_999).toISOString();
+
+  if (isFirebaseConfigured()) {
+    const db = getAdminDb();
+    if (!db) return [];
+    const snap = await userCollection(db, userId, "meal_entries")
+      .where("logged_at", ">=", startUtc)
+      .where("logged_at", "<=", endIso)
+      .orderBy("logged_at", "desc")
+      .get();
+    return snap.docs.map((d) => d.data() as MealEntryRow);
+  }
+  if (!isLocalHarnessAllowed()) return [];
+  return getHarnessCollection<MealEntryRow>("meal_entries", userId)
+    .filter((e) => e.logged_at >= startUtc && e.logged_at <= endIso)
+    .sort((a, b) => b.logged_at.localeCompare(a.logged_at));
 }
 
 export async function createMealEntry(

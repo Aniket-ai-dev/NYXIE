@@ -58,6 +58,36 @@ export function ProfileActionsClient({
   const [deleting, setDeleting] = useState(false);
   const [deleteState, setDeleteState] = useState<ActionState>(initialState);
   const [signingOut, startSignOut] = useTransition();
+  const [backupStatus, setBackupStatus] = useState<{
+    lastExportGeneratedAt: string | null;
+    downloadInitiatedAt: string | null;
+  }>({ lastExportGeneratedAt: null, downloadInitiatedAt: null });
+
+  async function handleExportDownload() {
+    const initiatedAt = new Date().toISOString();
+    setBackupStatus((prev) => ({
+      ...prev,
+      downloadInitiatedAt: initiatedAt,
+    }));
+    try {
+      const res = await fetch("/api/export", { cache: "no-store" });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const generatedAt = new Date().toISOString();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `nyxie-export-${generatedAt.slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBackupStatus({
+        lastExportGeneratedAt: generatedAt,
+        downloadInitiatedAt: initiatedAt,
+      });
+    } catch {
+      // Browser could not complete export generation; leave generated timestamp unset
+    }
+  }
 
   useEffect(() => {
     if (clearState.status !== "success") return;
@@ -187,22 +217,58 @@ export function ProfileActionsClient({
           </div>
         </dl>
 
-        <div className="mt-6 flex flex-wrap gap-3">
-          <a
-            href="/api/export"
-            download
-            className="inline-flex min-h-[42px] items-center rounded-xl border-2 border-[#111111] bg-[#F4D738] px-5 text-sm font-extrabold text-[#111111] shadow-[2px_2px_0_#111111] hover:bg-[#FFDB58] brutal-press"
-          >
-            Export Full Data (JSON)
-          </a>
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={handleSignOut}
-            disabled={signingOut}
-          >
-            {signingOut ? "Signing Out..." : "Sign Out"}
-          </Button>
+        <div className="mt-6 rounded-2xl border-2 border-[var(--border-ink)] bg-[var(--surface-elevated)] p-4 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-extrabold">Backup & Data Portability</h3>
+            <span className="rounded-full border border-[#111111] bg-[#FDFD96] px-2.5 py-0.5 text-[10px] font-bold text-[#111111]">
+              Export-Only · Restore Not Verified
+            </span>
+          </div>
+          <dl className="grid gap-2 sm:grid-cols-3 text-[11px]">
+            <div>
+              <dt className="text-[var(--text-muted)] font-semibold">Last export generated</dt>
+              <dd className="font-bold tabular-nums">
+                {backupStatus.lastExportGeneratedAt
+                  ? backupStatus.lastExportGeneratedAt.slice(0, 19).replace("T", " ") + " UTC"
+                  : "Not generated this session"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[var(--text-muted)] font-semibold">Download initiated</dt>
+              <dd className="font-bold tabular-nums">
+                {backupStatus.downloadInitiatedAt
+                  ? backupStatus.downloadInitiatedAt.slice(0, 19).replace("T", " ") + " UTC"
+                  : "Not initiated"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[var(--text-muted)] font-semibold">Restore verified</dt>
+              <dd className="font-bold">Not verified (manual JSON archive)</dd>
+            </div>
+          </dl>
+          <p className="text-[11px] text-[var(--text-secondary)]">
+            <strong>Sensitive-data notice:</strong> Exported JSON contains your
+            personal finance, task, habit, nutrition, daily, and review records
+            (encrypted BYOK keys are excluded). Store it safely; downloading an
+            export does not confirm restore integrity.
+          </p>
+          <div className="flex flex-wrap gap-3 pt-1">
+            <button
+              type="button"
+              onClick={handleExportDownload}
+              className="inline-flex min-h-[42px] items-center rounded-xl border-2 border-[#111111] bg-[#F4D738] px-5 text-sm font-extrabold text-[#111111] shadow-[2px_2px_0_#111111] hover:bg-[#FFDB58] brutal-press cursor-pointer"
+            >
+              Export Full Data (JSON)
+            </button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={handleSignOut}
+              disabled={signingOut}
+            >
+              {signingOut ? "Signing Out..." : "Sign Out"}
+            </Button>
+          </div>
         </div>
       </EditorialCard>
 

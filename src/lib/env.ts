@@ -116,12 +116,22 @@ export function getServerEnv() {
   };
 }
 
+function isExplicitNonProdHarnessEnabled(): boolean {
+  if (process.env.VERCEL_ENV === "production") return false;
+  if (process.env.E2E_LOCAL_HARNESS !== "1") return false;
+  if (process.env.NODE_ENV === "production") {
+    // Non-Vercel production hosts (Docker, Railway, Fly, bare Node) must NOT
+    // enable local harness mode from E2E_LOCAL_HARNESS=1 alone.
+    return (
+      process.env.VERCEL_ENV === "preview" ||
+      process.env.ALLOW_NON_VERCEL_HARNESS === "1"
+    );
+  }
+  return true;
+}
+
 export function isFirebaseConfigured(): boolean {
-  if (
-    process.env.VITEST === "true" ||
-    (process.env.E2E_LOCAL_HARNESS === "1" &&
-      process.env.VERCEL_ENV !== "production")
-  ) {
+  if (process.env.VITEST === "true" || isExplicitNonProdHarnessEnabled()) {
     return false;
   }
   const pub = getPublicEnv();
@@ -139,11 +149,12 @@ export function isFirebaseConfigured(): boolean {
 
 export function isLocalHarnessAllowed(): boolean {
   // Never permit local harness mode in deployed production environments (FIX-020).
+  // Blocks Vercel production AND non-Vercel NODE_ENV=production hosts (Docker,
+  // Railway, Fly) unless both E2E_LOCAL_HARNESS=1 and ALLOW_NON_VERCEL_HARNESS=1
+  // (or VERCEL_ENV=preview) are explicitly set.
   if (process.env.VERCEL_ENV === "production") return false;
   if (isFirebaseConfigured()) return false;
-  return (
-    process.env.NODE_ENV !== "production" ||
-    process.env.E2E_LOCAL_HARNESS === "1" ||
-    process.env.VITEST === "true"
-  );
+  if (process.env.VITEST === "true") return true;
+  if (process.env.NODE_ENV !== "production") return true;
+  return isExplicitNonProdHarnessEnabled();
 }

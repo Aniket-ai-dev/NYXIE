@@ -42,6 +42,7 @@ export default defineConfig({
     env: {
       NEXT_PUBLIC_APP_URL: "http://127.0.0.1:3100",
       E2E_LOCAL_HARNESS: "1",
+      ALLOW_NON_VERCEL_HARNESS: "1",
       ENCRYPTION_KEY:
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
       HTTP_PROXY: "",

@@ -12,8 +12,24 @@
       "collectionGroup": "notification_jobs",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "updated_at", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "notification_jobs",
+      "queryScope": "COLLECTION",
+      "fields": [
         { "fieldPath": "user_id", "order": "ASCENDING" },
         { "fieldPath": "dedupe_key", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "notification_jobs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "user_id", "order": "ASCENDING" },
+        { "fieldPath": "reminder_id", "order": "ASCENDING" }
       ]
     },
     {
@@ -29,6 +45,14 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "dismissed_at", "order": "ASCENDING" },
+        { "fieldPath": "created_at", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "savings_contributions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "goal_id", "order": "ASCENDING" },
         { "fieldPath": "created_at", "order": "DESCENDING" }
       ]
     }

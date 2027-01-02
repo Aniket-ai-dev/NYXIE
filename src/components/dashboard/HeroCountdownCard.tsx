@@ -99,7 +99,7 @@ export function HeroCountdownCard({
               method: "PATCH",
               body: {
                 status: "completed",
-                ...(quickNote.trim() ? { notes: quickNote.trim() } : {}),
+                ...(quickNote.trim() ? { append_note: quickNote.trim() } : {}),
               },
             })
           : focus.kind === "reminder"

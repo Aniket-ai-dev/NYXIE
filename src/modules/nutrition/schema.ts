@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { entityIdSchema } from "@/lib/validation/ids";
 import { rationUnitSchema } from "@/modules/ration/schema";
 
 export const mealSlotSchema = z.enum(["breakfast", "lunch", "dinner", "snack"]);
@@ -32,8 +33,8 @@ export const createMealSchema = z.object({
 });
 
 export const createMealEntrySchema = z.object({
-  food_item_id: z.string().uuid().nullable().optional(),
-  meal_id: z.string().uuid().nullable().optional(),
+  food_item_id: entityIdSchema.nullable().optional(),
+  meal_id: entityIdSchema.nullable().optional(),
   food_name: z.string().trim().min(1).max(140),
   meal_slot: mealSlotSchema.default("lunch"),
   servings: z.number().positive().max(100).default(1),
@@ -53,7 +54,7 @@ export const updateNutritionGoalsSchema = z.object({
 });
 
 export const mealToShoppingListSchema = z.object({
-  meal_id: z.string().uuid(),
-  shopping_list_id: z.string().uuid().optional(),
+  meal_id: entityIdSchema,
+  shopping_list_id: entityIdSchema.optional(),
   new_list_title: z.string().trim().min(1).max(120).optional(),
 });

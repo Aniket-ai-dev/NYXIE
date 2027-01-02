@@ -4,6 +4,7 @@ import { tool } from "ai";
 import type { ModuleKey } from "@/lib/config";
 import { formatMinorCurrency } from "@/lib/money";
 import { AppHttpError } from "@/lib/security/sanitize";
+import { entityIdSchema } from "@/lib/validation/ids";
 import {
   listBudgets,
   listRecurringTransactions,
@@ -79,14 +80,14 @@ export const aiToolSchemas = {
     scope: z.string().trim().max(40).optional(),
   }),
   get_budget_summary: z.object({
-    budget_id: z.string().uuid().optional(),
+    budget_id: entityIdSchema.optional(),
   }),
   get_recent_transactions: z.object({
     limit: z.number().int().min(1).max(30).default(10),
     status: z.enum(["planned", "reserved", "actual", "cancelled"]).optional(),
   }),
   get_shopping_list: z.object({
-    list_id: z.string().uuid().optional(),
+    list_id: entityIdSchema.optional(),
   }),
   suggest_grocery_items: z.object({
     keyword: z.string().trim().max(80).optional(),
@@ -276,7 +277,7 @@ export const aiToolSchemas = {
     timezone: timezoneSchema.default("Asia/Kolkata"),
     notes: z.string().trim().max(500).default(""),
     related_entity_type: z.string().trim().max(60).nullable().optional(),
-    related_entity_id: z.string().uuid().nullable().optional(),
+    related_entity_id: entityIdSchema.nullable().optional(),
   }),
   update_reminder: z.object({
     reminder_id: z.string().min(1),
@@ -436,8 +437,9 @@ export const aiToolSchemas = {
     category_name: z.string().trim().min(1).max(60).default("General"),
     payment_method: z.string().trim().min(1).max(40).default("upi"),
     currency: z.string().trim().length(3).default("INR"),
-    wallet_id: z.string().min(1).nullable().optional(),
-    budget_id: z.string().min(1).nullable().optional(),
+    wallet_id: entityIdSchema.nullable().optional(),
+    destination_wallet_id: entityIdSchema.nullable().optional(),
+    budget_id: entityIdSchema.nullable().optional(),
     occurred_at: isoDatetimeSchema.optional(),
     notes: z.string().trim().max(500).default(""),
   }),
@@ -449,8 +451,9 @@ export const aiToolSchemas = {
     status: z.enum(["planned", "reserved", "actual", "cancelled"]).optional(),
     category_name: z.string().trim().min(1).max(60).optional(),
     payment_method: z.string().trim().min(1).max(40).optional(),
-    wallet_id: z.string().min(1).nullable().optional(),
-    budget_id: z.string().min(1).nullable().optional(),
+    wallet_id: entityIdSchema.nullable().optional(),
+    destination_wallet_id: entityIdSchema.nullable().optional(),
+    budget_id: entityIdSchema.nullable().optional(),
     occurred_at: isoDatetimeSchema.optional(),
     notes: z.string().trim().max(500).optional(),
   }),

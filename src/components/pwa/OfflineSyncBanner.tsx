@@ -10,13 +10,16 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { RefreshCw, WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/primitives";
+import { NYXIE_QUEUE_UPDATED_EVENT } from "@/lib/constants";
 import type { SyncQueueItem } from "@/lib/offline/db";
 import {
   discardQueuedMutation,
   listQueuedMutations,
   replayOfflineQueue,
   resumeAuthRequiredMutations,
+  subscribeCrossTabSyncUpdates,
 } from "@/lib/offline/sync-engine";
+import { SyncConflictDrawer } from "./SyncConflictDrawer";
 
 function subscribeOnlineStatus(callback: () => void) {
   window.addEventListener("online", callback);
@@ -45,6 +48,7 @@ export function OfflineSyncBanner({ userId }: { userId?: string }) {
   const [queue, setQueue] = useState<SyncQueueItem[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [conflictDrawerOpen, setConflictDrawerOpen] = useState(false);
 
   const refreshQueue = useCallback(async () => {
     const items = await listQueuedMutations();
@@ -138,15 +142,18 @@ export function OfflineSyncBanner({ userId }: { userId?: string }) {
     };
 
     window.addEventListener("online", onOnline);
-    window.addEventListener("lifeos:queue-updated", onQueueChanged);
+    window.addEventListener(NYXIE_QUEUE_UPDATED_EVENT, onQueueChanged);
+    const unsubBroadcast = subscribeCrossTabSyncUpdates(onQueueChanged);
 
     return () => {
       cancelled = true;
       window.removeEventListener("online", onOnline);
-      window.removeEventListener("lifeos:queue-updated", onQueueChanged);
+      window.removeEventListener(NYXIE_QUEUE_UPDATED_EVENT, onQueueChanged);
+      unsubBroadcast();
     };
   }, [refreshQueue, runSync, userId]);
 
+  const conflictItems = queue.filter((item) => item.status === "conflict");
   const hasAuthRequired = queue.some((item) => item.status === "auth_required");
   const hasQuarantined = queue.some((item) => item.status === "quarantined");
 
@@ -157,6 +164,7 @@ export function OfflineSyncBanner({ userId }: { userId?: string }) {
   return (
     <div
       role="status"
+      aria-live="polite"
       className="rounded-[18px] border-2 border-[#111111] bg-[#FDFD96] px-4 py-3 text-sm text-[#111111] shadow-[3px_3px_0_#111111]"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -202,6 +210,16 @@ export function OfflineSyncBanner({ userId }: { userId?: string }) {
                 </Button>
               ) : null}
             </>
+          ) : null}
+          {conflictItems.length > 0 ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="danger"
+              onClick={() => setConflictDrawerOpen(true)}
+            >
+              Review {conflictItems.length} Conflict{conflictItems.length === 1 ? "" : "s"}
+            </Button>
           ) : null}
           {online && !hasAuthRequired && queue.some((i) => i.status === "pending") ? (
             <Button
@@ -254,6 +272,15 @@ export function OfflineSyncBanner({ userId }: { userId?: string }) {
           ))}
         </ul>
       ) : null}
+      <SyncConflictDrawer
+        open={conflictDrawerOpen}
+        onClose={() => setConflictDrawerOpen(false)}
+        conflicts={conflictItems}
+        onResolved={async () => {
+          await refreshQueue();
+          router.refresh();
+        }}
+      />
     </div>
   );
 }

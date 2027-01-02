@@ -51,6 +51,7 @@ describe("Personal Finance domain & idempotency invariants", () => {
         merchant_or_title: "Fresh Produce",
         notes: "",
         source_module: "manual",
+        occurred_at: "2026-12-15T10:00:00.000Z",
       },
       "idem-1"
     );
@@ -70,6 +71,7 @@ describe("Personal Finance domain & idempotency invariants", () => {
         merchant_or_title: "Planned Internet Bill",
         notes: "",
         source_module: "manual",
+        occurred_at: "2026-12-20T10:00:00.000Z",
       },
       "idem-2"
     );

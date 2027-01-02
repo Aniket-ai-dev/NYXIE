@@ -249,6 +249,7 @@ export function NotificationsClient({
     initialState
   );
   const [categoryFilter, setCategoryFilter] = useState("");
+  const [inboxError, setInboxError] = useState<string | null>(null);
   const [pushStatus, setPushStatus] = useState<PushStatusState>("checking");
   const [pushBanner, setPushBanner] = useState<{
     tone: "info" | "success" | "error";
@@ -500,21 +501,41 @@ export function NotificationsClient({
     id: string,
     action: "mark_read" | "mark_unread" | "dismiss" | "snooze"
   ) {
-    await fetch(`/api/notifications/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, snooze_minutes: 30 }),
-    });
-    router.refresh();
+    setInboxError(null);
+    try {
+      const res = await fetch(`/api/notifications/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, snooze_minutes: 30 }),
+      });
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setInboxError(json.error ?? "Could not update notification.");
+        return;
+      }
+      router.refresh();
+    } catch {
+      setInboxError("Network error while updating notification.");
+    }
   }
 
   async function markAllRead() {
-    await fetch("/api/notifications", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "mark_all_read" }),
-    });
-    router.refresh();
+    setInboxError(null);
+    try {
+      const res = await fetch("/api/notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "mark_all_read" }),
+      });
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setInboxError(json.error ?? "Could not mark notifications as read.");
+        return;
+      }
+      router.refresh();
+    } catch {
+      setInboxError("Network error while marking notifications as read.");
+    }
   }
 
   async function handleRefreshStatusClick() {
@@ -1055,6 +1076,7 @@ export function NotificationsClient({
 
       {/* Inbox List */}
       <section className="space-y-3">
+        {inboxError ? <StatusBanner tone="error" message={inboxError} /> : null}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-xl font-semibold">Notification Inbox</h2>

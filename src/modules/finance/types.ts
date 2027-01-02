@@ -1,7 +1,12 @@
 export type WalletType = "cash" | "bank" | "upi" | "card" | "savings" | "other";
 export type TransactionType = "income" | "expense" | "transfer";
 export type TransactionStatus = "planned" | "reserved" | "actual" | "cancelled";
-export type TransactionSourceModule = "manual" | "ration" | "recurring" | "ai";
+export type TransactionSourceModule =
+  | "manual"
+  | "ration"
+  | "recurring"
+  | "ai"
+  | "savings";
 
 export interface WalletRow {
   id: string;

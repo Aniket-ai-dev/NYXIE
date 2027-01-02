@@ -119,7 +119,7 @@ test.describe("NYXIE Remediation End-to-End Verification", () => {
     };
     expect(results.cspHeaders.hasNonce).toBe(true);
     expect(results.cspHeaders.noUnsafeInlineScript).toBe(true);
-    expect(results.cspHeaders.hasVercelLive).toBe(true);
+    expect(results.cspHeaders.hasVercelLive).toBe(false);
     results.checks["FIX-017 Nonce CSP"] = "PASS";
 
     // Demo copy glyph check (FIX-034)
@@ -173,8 +173,8 @@ test.describe("NYXIE Remediation End-to-End Verification", () => {
     });
 
     const dashEmptyText = (await pageA.textContent("body")) ?? "";
-    expect(dashEmptyText).toContain("Urgent & Today (0)");
-    expect(dashEmptyText).toContain("No urgent tasks yet");
+    expect(dashEmptyText).toContain("Daily Top 3");
+    expect(dashEmptyText).toContain("No priorities set yet");
     results.checks["FIX-027 Dashboard empty state"] = "PASS";
     await pageA.screenshot({
       path: path.join(EVIDENCE_DIR, "01-dashboard-empty-1280.png"),

@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireApiContext } from "@/lib/security/api-guard";
 import { toSafeErrorResponse } from "@/lib/security/sanitize";
+import { entityIdSchema } from "@/lib/validation/ids";
 import { confirmOrDiscardAiAction } from "@/modules/ai/service";
 
 const confirmBodySchema = z.object({
-  messageId: z.string().uuid(),
-  actionId: z.union([z.string().uuid(), z.literal("all")]),
+  messageId: entityIdSchema,
+  actionId: z.union([entityIdSchema, z.literal("all")]),
   decision: z.enum(["confirm", "discard"]),
 });
 

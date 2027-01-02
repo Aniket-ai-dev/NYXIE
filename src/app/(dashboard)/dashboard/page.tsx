@@ -5,6 +5,8 @@ import type {
   HeroFocusData,
   UrgentQueueData,
 } from "@/components/dashboard/types";
+import { APP_CONFIG } from "@/lib/config";
+import { normalizeDashboardWidgets } from "@/lib/dashboard/widgets";
 import {
   formatUtcInUserTz,
   getCurrentEpochMs,
@@ -14,6 +16,7 @@ import {
 } from "@/lib/date";
 import { formatMinorCurrency, subtractMinor, sumMinor } from "@/lib/money";
 import { getAiPreferences } from "@/modules/ai/service";
+import { getDailyWellnessSnapshot } from "@/modules/daily/service";
 import {
   listBudgets,
   listRecurringTransactions,
@@ -22,8 +25,8 @@ import {
 import { listGoalsWithMilestones } from "@/modules/goals/service";
 import { computeHabitStreaks, listHabitsWithLogs } from "@/modules/habits/service";
 import {
+  getMealEntriesForDateRange,
   getNutritionGoals,
-  listMealEntries,
   summarizeDailyNutrition,
 } from "@/modules/nutrition/service";
 import { listShoppingLists } from "@/modules/ration/service";
@@ -42,8 +45,13 @@ function addDaysUtcStr(dateStr: string, deltaDays: number): string {
 
 export default async function DashboardPage() {
   const user = await requireAuthenticatedUser();
+  const identity = await getUserIdentityBundle(user.id);
+  const tz = identity?.preferences.timezone ?? "Asia/Kolkata";
+  const currency = identity?.preferences.currency ?? "INR";
+  const now = new Date();
+  const todayLocal = getLocalDateKey(now, tz);
+
   const [
-    identity,
     { budgets },
     transactions,
     recurringBills,
@@ -56,8 +64,8 @@ export default async function DashboardPage() {
     mealEntries,
     nutritionGoals,
     aiPrefs,
+    wellnessSnapshot,
   ] = await Promise.all([
-    getUserIdentityBundle(user.id),
     listBudgets(user.id),
     listTransactions(user.id),
     listRecurringTransactions(user.id),
@@ -67,15 +75,12 @@ export default async function DashboardPage() {
     listReminders(user.id),
     listHabitsWithLogs(user.id),
     listGoalsWithMilestones(user.id),
-    listMealEntries(user.id),
+    getMealEntriesForDateRange(user.id, todayLocal, todayLocal, tz),
     getNutritionGoals(user.id),
     getAiPreferences(user.id),
+    getDailyWellnessSnapshot(user.id, todayLocal, tz),
   ]);
 
-  const tz = identity?.preferences.timezone ?? "Asia/Kolkata";
-  const currency = identity?.preferences.currency ?? "INR";
-  const now = new Date();
-  const todayLocal = getLocalDateKey(now, tz);
   const currentMonth = formatUtcInUserTz(now, tz, "yyyy-MM");
   const greeting = getTimeOfDayGreeting(now, tz);
   const formattedToday = formatUtcInUserTz(now, tz, "dd MMM yyyy");
@@ -99,15 +104,39 @@ export default async function DashboardPage() {
     windowAnchorMonth: currentMonth,
   });
 
-  // Finance & Ration metrics
+  const enabledModules =
+    identity?.preferences.enabled_modules ?? APP_CONFIG.defaultEnabledModules;
+  const dashboardWidgets = normalizeDashboardWidgets(
+    identity?.preferences.dashboard_widgets
+  );
+
+  // Finance & Ration metrics (scoped strictly to active period & currency)
+  const activeBudget = budgets.find(
+    (b) =>
+      b.currency === currency &&
+      b.period_start <= todayLocal &&
+      b.period_end >= todayLocal
+  );
   const activeBudgetLimitMinor =
-    budgets[0]?.total_limit_minor ??
+    activeBudget?.total_limit_minor ??
     identity?.preferences.monthly_budget_target_minor ??
     0;
 
   const actualSpendMinor = sumMinor(
     transactions
-      .filter((t) => t.type === "expense" && t.status === "actual")
+      .filter((t) => {
+        if (t.type !== "expense" || t.status !== "actual" || t.currency !== currency) {
+          return false;
+        }
+        const txDate = t.occurred_at.slice(0, 10);
+        if (activeBudget) {
+          return (
+            txDate >= activeBudget.period_start &&
+            txDate <= activeBudget.period_end
+          );
+        }
+        return txDate.slice(0, 7) === currentMonth;
+      })
       .map((t) => t.amount_minor)
   );
   const remainingMinor = subtractMinor(activeBudgetLimitMinor, actualSpendMinor);
@@ -376,20 +405,53 @@ export default async function DashboardPage() {
     };
   }
 
+  const topThreeTasks = prioritizedTasks.slice(0, 3).map((t) => ({
+    id: t.id,
+    title: t.title,
+    priority: t.priority,
+    status: t.status,
+    category: t.category,
+  }));
+
+  const todayHabits = habits
+    .filter((h) => !h.is_archived)
+    .map((h) => {
+      const logs = logsByHabit[h.id] ?? [];
+      const streak = computeHabitStreaks(logs, todayLocal, {
+        rruleText: h.rrule_text,
+      });
+      const completedToday = logs.some(
+        (l) => l.log_date_local === todayLocal && l.completed
+      );
+      return {
+        id: h.id,
+        title: h.title,
+        completedToday,
+        currentStreak: streak.currentStreak,
+        targetLabel: `${h.target_value} ${h.unit_label}`,
+      };
+    });
+
   return (
     <DashboardWorkspace
+      userId={user.id}
       timezone={tz}
       displayName={identity?.profile.display_name || user.email}
       avatarUrl={identity?.profile.avatar_url}
       todayLocal={todayLocal}
       initialNowMs={initialNowMs}
       greetingText={greeting}
+      enabledModules={enabledModules}
+      initialDashboardWidgets={dashboardWidgets}
       timelineItems={timelineItems}
       archivedCount={archivedTasks.length}
       completedCount={completedTasks.length}
       analytics={analytics}
       urgentQueue={urgentQueue}
       heroFocus={heroFocus}
+      topThreeTasks={topThreeTasks}
+      todayHabits={todayHabits}
+      wellnessSnapshot={wellnessSnapshot}
       nutritionBanner={
         nutritionSummary
           ? {
@@ -398,6 +460,7 @@ export default async function DashboardPage() {
               protein: nutritionSummary.protein_g,
               carbs: nutritionSummary.carbs_g,
               fat: nutritionSummary.fat_g,
+              waterMl: wellnessSnapshot.water_ml,
             }
           : null
       }

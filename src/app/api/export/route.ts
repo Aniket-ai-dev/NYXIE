@@ -27,7 +27,7 @@ export async function GET(request: NextRequest) {
       status: 200,
       headers: {
         "Content-Type": "application/json; charset=utf-8",
-        "Content-Disposition": `attachment; filename="lifeos-export-${new Date().toISOString().slice(0, 10)}.json"`,
+        "Content-Disposition": `attachment; filename="nyxie-export-${new Date().toISOString().slice(0, 10)}.json"`,
         "Cache-Control": "private, no-store, max-age=0",
         Pragma: "no-cache",
       },

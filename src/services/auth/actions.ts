@@ -510,6 +510,19 @@ export async function saveOnboardingAction(
   formData: FormData
 ): Promise<ActionState> {
   const user = await requireAuthenticatedUser();
+  const limit = await checkRateLimitAsync(`onboarding:${user.id}`, 20, 60_000);
+  if (limit.unavailable) {
+    return {
+      status: "error",
+      message: "Service temporarily unavailable. Please retry in a moment.",
+    };
+  }
+  if (!limit.allowed) {
+    return {
+      status: "error",
+      message: "Too many setup attempts. Please wait a minute and retry.",
+    };
+  }
   const skip = formData.get("skip") === "1";
 
   if (skip) {

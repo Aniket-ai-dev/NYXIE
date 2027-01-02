@@ -6,10 +6,12 @@ import {
   PastelCard,
   StripedProgressBar,
 } from "@/components/ui/primitives";
+import { WellnessQuickStrip } from "@/components/nutrition/WellnessQuickStrip";
 import { formatUtcInUserTz, getLocalDateKey } from "@/lib/date";
+import { getDailyWellnessSnapshot } from "@/modules/daily/service";
 import {
+  getMealEntriesForDateRange,
   getNutritionGoals,
-  listMealEntries,
   summarizeDailyNutrition,
 } from "@/modules/nutrition/service";
 import { requireAuthenticatedUser } from "@/services/auth/session";
@@ -18,14 +20,18 @@ import { NutritionGoalsClient } from "./NutritionGoalsClient";
 
 export default async function NutritionDashboardPage() {
   const user = await requireAuthenticatedUser();
-  const [identity, entries, goals] = await Promise.all([
-    getUserIdentityBundle(user.id),
-    listMealEntries(user.id),
-    getNutritionGoals(user.id),
-  ]);
-
+  const identity = await getUserIdentityBundle(user.id);
   const tz = identity?.preferences.timezone ?? "Asia/Kolkata";
   const todayLocal = getLocalDateKey(new Date(), tz);
+  const [y, m, d] = todayLocal.split("-").map(Number);
+  const thirtyDaysAgo = new Date(Date.UTC(y, m - 1, d - 30))
+    .toISOString()
+    .slice(0, 10);
+  const [entries, goals, wellnessSnapshot] = await Promise.all([
+    getMealEntriesForDateRange(user.id, thirtyDaysAgo, todayLocal, tz),
+    getNutritionGoals(user.id),
+    getDailyWellnessSnapshot(user.id, todayLocal, tz),
+  ]);
   const summary = summarizeDailyNutrition(entries, tz, todayLocal);
 
   const pct = (val: number, target: number) =>
@@ -109,6 +115,11 @@ export default async function NutritionDashboardPage() {
           </PastelCard>
         ))}
       </section>
+
+      <EditorialCard className="space-y-3">
+        <h2 className="text-lg font-extrabold">Hydration & Daily Wellness</h2>
+        <WellnessQuickStrip initial={wellnessSnapshot} />
+      </EditorialCard>
 
       <NutritionGoalsClient goals={goals} />
 

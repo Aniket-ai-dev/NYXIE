@@ -3,6 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { APP_CONFIG, type ModuleKey } from "@/lib/config";
 import {
+  normalizeDashboardWidgets,
+  type DashboardWidgetPref,
+} from "@/lib/dashboard/widgets";
+import {
   getServerEnv,
   isFirebaseConfigured,
   isLocalHarnessAllowed,
@@ -368,6 +372,8 @@ export const EXPORT_COLLECTIONS = [
   "budget_categories",
   "transactions",
   "recurring_transactions",
+  "savings_goals",
+  "savings_contributions",
   "products",
   "product_prices",
   "shopping_lists",
@@ -376,6 +382,10 @@ export const EXPORT_COLLECTIONS = [
   "meals",
   "meal_entries",
   "nutrition_logs",
+  "daily_logs",
+  "reviews",
+  "joy_items",
+  "travel_items",
   "tasks",
   "routines",
   "routine_items",
@@ -479,6 +489,8 @@ export async function exportUserSnapshot(userId: string) {
   }
 
   return {
+    app: "NYXIE",
+    schemaVersion: 2,
     exportedAt: new Date().toISOString(),
     appName: APP_CONFIG.appName,
     profile: identity.profile,
@@ -748,4 +760,70 @@ export async function ensureModulesEnabled(
 
 export function generateDeterministicDocId(): string {
   return crypto.randomUUID();
+}
+
+/**
+ * Persists presentation-only dashboard widget visibility & ordering on
+ * meta/preferences without modifying enabled_modules, reminders, or data.
+ */
+export async function saveDashboardWidgets(
+  userId: string,
+  widgets: readonly unknown[]
+): Promise<DashboardWidgetPref[]> {
+  const normalized = normalizeDashboardWidgets(widgets);
+  const now = new Date().toISOString();
+
+  if (isFirebaseConfigured()) {
+    const db = getAdminDb();
+    if (!db) throw new Error("Firestore unavailable.");
+    await ensureFirebaseUserIdentity(userId, "User");
+    await userMetaDoc(db, userId, "preferences").set(
+      {
+        dashboard_widgets: normalized,
+        updated_at: now,
+      },
+      { merge: true }
+    );
+    return normalized;
+  }
+
+  if (!isLocalHarnessAllowed()) throw new Error("Database unavailable.");
+  const state = loadHarnessState();
+  ensureHarnessUserIdentity(state, userId, "User");
+  const prefs = state.user_preferences.find((p) => p.user_id === userId);
+  if (prefs) {
+    prefs.dashboard_widgets = normalized;
+    prefs.updated_at = now;
+  }
+  saveHarnessState(state);
+  return normalized;
+}
+
+export async function setUserThemeMode(
+  userId: string,
+  themeMode: "light" | "dark" | "high_contrast"
+): Promise<void> {
+  const now = new Date().toISOString();
+  if (isFirebaseConfigured()) {
+    const db = getAdminDb();
+    if (!db) throw new Error("Firestore unavailable.");
+    await ensureFirebaseUserIdentity(userId, "User");
+    await userMetaDoc(db, userId, "settings").set(
+      {
+        theme_mode: themeMode,
+        updated_at: now,
+      },
+      { merge: true }
+    );
+    return;
+  }
+  if (!isLocalHarnessAllowed()) throw new Error("Database unavailable.");
+  const state = loadHarnessState();
+  ensureHarnessUserIdentity(state, userId, "User");
+  const settings = state.user_settings.find((s) => s.user_id === userId);
+  if (settings) {
+    settings.theme_mode = themeMode;
+    settings.updated_at = now;
+  }
+  saveHarnessState(state);
 }

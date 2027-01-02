@@ -59,6 +59,7 @@
     "@vitejs/plugin-react": "6.4.0",
     "eslint": "9.39.5",
     "eslint-config-next": "16.5.3",
+    "firebase-tools": "^14.27.0",
     "jsdom": "^26.1.0",
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3",

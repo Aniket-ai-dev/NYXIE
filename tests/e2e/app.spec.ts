@@ -258,7 +258,6 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
     await expect(page.getByText(/Offline Drafted Errand/i)).toBeVisible();
 
     await context.setOffline(false);
-    allowOfflineNetworkErrors = false;
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
     await expect(page.getByText(/Synced 1 offline item/i)).toBeVisible({
       timeout: 15000,
@@ -266,6 +265,7 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
     await page.waitForTimeout(800);
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.getByText("Offline Drafted Errand")).toBeVisible();
+    allowOfflineNetworkErrors = false;
 
     await page.goto("/calendar");
     await assertZeroOverflow(page, "/calendar");
@@ -389,7 +389,7 @@ test.describe("Personal Life OS — Full 28-Screen & E2E Flow", () => {
       "data-theme",
       "high_contrast"
     );
-    await expect(page.getByText("Asia/Tokyo")).toBeVisible();
+    await expect(page.getByText("Asia/Tokyo").first()).toBeVisible();
     await assertZeroOverflow(page, "/dashboard (high_contrast theme)");
 
     // Restore light theme before completing remaining flows

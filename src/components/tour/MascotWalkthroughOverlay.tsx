@@ -528,10 +528,63 @@ export function MascotWalkthroughBanner() {
  */
 export function MascotWalkthroughOverlay() {
   const ctx = useMascotWalkthrough();
-  if (!ctx || ctx.phase === "idle") return null;
+  const phase = ctx?.phase ?? "idle";
+  const handleDismissSkipRef = React.useRef<() => void>(() => {});
+  const previousFocusRef = React.useRef<HTMLElement | null>(null);
+  const dialogRef = React.useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    handleDismissSkipRef.current = ctx?.handleDismissSkip ?? (() => {});
+  }, [ctx?.handleDismissSkip]);
+
+  useEffect(() => {
+    if (phase !== "welcome" && phase !== "calm") return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const rafId = window.requestAnimationFrame(() => {
+      const btn = dialogRef.current?.querySelector<HTMLElement>(
+        "button:not([disabled])"
+      );
+      btn?.focus();
+    });
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        handleDismissSkipRef.current();
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (!focusables.length) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("keydown", onKeyDown);
+      if (previousFocusRef.current?.isConnected) {
+        previousFocusRef.current.focus();
+      }
+    };
+  }, [phase]);
+
+  if (!ctx || phase === "idle") return null;
 
   const {
-    phase,
     setPhase,
     stepIdx,
     steps,
@@ -560,8 +613,15 @@ export function MascotWalkthroughOverlay() {
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
           >
             <motion.section
+              ref={dialogRef}
               role="dialog"
               aria-modal="true"
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  handleDismissSkipRef.current();
+                }
+              }}
               aria-label={
                 phase === "welcome"
                   ? "Welcome to NYXIE"

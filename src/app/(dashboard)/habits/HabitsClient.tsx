@@ -12,7 +12,9 @@ import {
   Select,
   StatusBanner,
 } from "@/components/ui/primitives";
+import { HabitHeatmap } from "@/components/habits/HabitHeatmap";
 import { apiMutate } from "@/lib/client/api";
+import { formatRecurrenceLabel } from "@/lib/format/labels";
 import { computeHabitStreaks } from "@/modules/habits/streaks";
 import type {
   HabitLogRow,
@@ -37,6 +39,8 @@ export function HabitsClient({
     useState<HabitTrackingType>("boolean");
   const [targetValue, setTargetValue] = useState("1");
   const [unitLabel, setUnitLabel] = useState("check");
+  const [rruleText, setRruleText] = useState("FREQ=DAILY;INTERVAL=1");
+  const [announcement, setAnnouncement] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [numericDrafts, setNumericDrafts] = useState<Record<string, string>>(
@@ -70,7 +74,7 @@ export function HabitsClient({
               : trackingType === "boolean"
                 ? "check"
                 : unitLabel || "units",
-          rrule_text: "FREQ=DAILY;INTERVAL=1",
+          rrule_text: rruleText,
           timezone,
         }),
       });
@@ -134,6 +138,9 @@ export function HabitsClient({
       setError(res.error ?? "Could not log habit.");
       return;
     }
+    setAnnouncement(
+      `${habit.title} marked ${completed ? "done" : "pending"} for today.`
+    );
     router.refresh();
   }
 
@@ -170,6 +177,9 @@ export function HabitsClient({
 
   return (
     <div className="space-y-6">
+      <div className="sr-only" role="status" aria-live="polite">
+        {announcement}
+      </div>
       <EditorialCard>
         <h2 className="text-lg font-semibold">Create Habit</h2>
         <form onSubmit={handleCreateHabit} className="mt-4 space-y-4">
@@ -233,7 +243,20 @@ export function HabitsClient({
               </div>
             ) : null}
           </div>
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="w-full sm:w-56">
+              <Label htmlFor="habit-schedule">Schedule</Label>
+              <Select
+                id="habit-schedule"
+                value={rruleText}
+                onChange={(e) => setRruleText(e.target.value)}
+              >
+                <option value="FREQ=DAILY;INTERVAL=1">Every day</option>
+                <option value="FREQ=WEEKLY;BYDAY=MO,WE,FR">Mon, Wed, Fri</option>
+                <option value="FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR">Weekdays</option>
+                <option value="FREQ=WEEKLY;BYDAY=SA,SU">Weekends</option>
+              </Select>
+            </div>
             <Button type="submit" disabled={saving}>
               {saving ? "Saving..." : "Create Habit"}
             </Button>
@@ -248,7 +271,9 @@ export function HabitsClient({
             const todayLog = logs.find(
               (l) => l.log_date_local === todayLocalDate
             );
-            const streaks = computeHabitStreaks(logs, todayLocalDate);
+            const streaks = computeHabitStreaks(logs, todayLocalDate, {
+              rruleText: habit.rrule_text,
+            });
             const isEditing = editingHabitId === habit.id;
 
             return (
@@ -258,7 +283,7 @@ export function HabitsClient({
                     <h3 className="text-lg font-semibold">{habit.title}</h3>
                     <p className="text-xs text-[var(--text-muted)]">
                       {habit.tracking_type} · Target {habit.target_value}{" "}
-                      {habit.unit_label}
+                      {habit.unit_label} · {formatRecurrenceLabel(habit.rrule_text)}
                     </p>
                   </div>
                   <Badge tone={todayLog?.completed ? "mint" : "gold"}>
@@ -329,6 +354,12 @@ export function HabitsClient({
                     </p>
                   </div>
                 </div>
+
+                <HabitHeatmap
+                  habitTitle={habit.title}
+                  logs={logs}
+                  todayLocalDate={todayLocalDate}
+                />
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   {habit.tracking_type === "boolean" ? (

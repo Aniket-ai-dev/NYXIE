@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireApiContext } from "@/lib/security/api-guard";
 import { toSafeErrorResponse } from "@/lib/security/sanitize";
+import { entityIdSchema } from "@/lib/validation/ids";
 import {
   addShoppingItemSchema,
   updateShoppingItemSchema,
@@ -13,7 +14,7 @@ import {
 } from "@/modules/ration/service";
 
 const deleteShoppingItemSchema = z.object({
-  itemId: z.string().uuid(),
+  itemId: entityIdSchema,
 });
 
 export async function POST(

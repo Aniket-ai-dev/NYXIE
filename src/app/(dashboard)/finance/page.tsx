@@ -35,26 +35,48 @@ export default async function FinanceOverviewPage() {
   const tz = identity?.preferences.timezone ?? "Asia/Kolkata";
 
   const totalWalletBalanceMinor = sumMinor(
-    wallets.map((w) => w.current_balance_minor)
+    wallets
+      .filter((w) => w.currency === currency)
+      .map((w) => w.current_balance_minor)
   );
   const actualExpenseMinor = sumMinor(
     transactions
-      .filter((t) => t.type === "expense" && t.status === "actual")
+      .filter(
+        (t) =>
+          t.type === "expense" &&
+          t.status === "actual" &&
+          t.currency === currency
+      )
       .map((t) => t.amount_minor)
   );
   const plannedExpenseMinor = sumMinor(
     transactions
-      .filter((t) => t.type === "expense" && t.status === "planned")
+      .filter(
+        (t) =>
+          t.type === "expense" &&
+          t.status === "planned" &&
+          t.currency === currency
+      )
       .map((t) => t.amount_minor)
   );
   const reservedExpenseMinor = sumMinor(
     transactions
-      .filter((t) => t.type === "expense" && t.status === "reserved")
+      .filter(
+        (t) =>
+          t.type === "expense" &&
+          t.status === "reserved" &&
+          t.currency === currency
+      )
       .map((t) => t.amount_minor)
   );
   const actualIncomeMinor = sumMinor(
     transactions
-      .filter((t) => t.type === "income" && t.status === "actual")
+      .filter(
+        (t) =>
+          t.type === "income" &&
+          t.status === "actual" &&
+          t.currency === currency
+      )
       .map((t) => t.amount_minor)
   );
 
@@ -77,6 +99,12 @@ export default async function FinanceOverviewPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Link
+            href="/finance/savings"
+            className="inline-flex min-h-[42px] flex-1 sm:flex-initial items-center justify-center whitespace-nowrap rounded-xl border-2 border-[#111111] bg-[#BAFCA2] px-3.5 py-2 text-xs sm:text-sm font-bold text-[#111111] shadow-[2px_2px_0_#111111] hover:bg-[#90EE90]"
+          >
+            Savings Goals
+          </Link>
           <Link
             href="/finance/budgets"
             className="inline-flex min-h-[42px] flex-1 sm:flex-initial items-center justify-center whitespace-nowrap rounded-xl border-2 border-[#111111] bg-[#FFFDF7] px-3.5 py-2 text-xs sm:text-sm font-bold text-[#111111] shadow-[2px_2px_0_#111111] hover:bg-[#87CEEB]"
@@ -235,7 +263,11 @@ export default async function FinanceOverviewPage() {
                       {tx.status}
                     </Badge>
                     <span className="font-semibold tabular-nums">
-                      {tx.type === "income" ? "+" : "-"}
+                      {tx.type === "income"
+                        ? "+"
+                        : tx.type === "transfer"
+                          ? "⇄ "
+                          : "-"}
                       {formatMinorCurrency(tx.amount_minor, tx.currency)}
                     </span>
                   </div>

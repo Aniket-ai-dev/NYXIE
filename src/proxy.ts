@@ -19,12 +19,15 @@ const PROTECTED_PREFIXES = [
   "/habits",
   "/goals",
   "/assistant",
+  "/life",
   "/profile",
   "/settings",
 ];
 
 function buildContentSecurityPolicy(nonce: string): string {
   const isDev = process.env.NODE_ENV !== "production";
+  // Q1 decision: restrict Vercel Live / Toolbar origins to development and preview only.
+  const allowVercelLive = isDev || process.env.VERCEL_ENV === "preview";
 
   const rawAuthDomain = process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN?.trim() ?? "";
   const customAuthOrigin =
@@ -42,13 +45,13 @@ function buildContentSecurityPolicy(nonce: string): string {
     "https://www.googletagmanager.com",
     "https://apis.google.com",
     "https://www.gstatic.com",
-    "https://vercel.live",
+    ...(allowVercelLive ? ["https://vercel.live"] : []),
   ].join(" ");
 
   const styleSrc = [
     "'self'",
     "'unsafe-inline'", // Required for React/Tailwind inline style attributes; scripts strictly use nonces.
-    "https://vercel.live",
+    ...(allowVercelLive ? ["https://vercel.live"] : []),
   ].join(" ");
 
   const imgSrc = [
@@ -60,15 +63,15 @@ function buildContentSecurityPolicy(nonce: string): string {
     "https://*.google-analytics.com",
     "https://www.googletagmanager.com",
     "https://*.googleusercontent.com",
-    "https://vercel.live",
-    "https://vercel.com",
+    ...(allowVercelLive ? ["https://vercel.live", "https://vercel.com"] : []),
   ].join(" ");
 
   const fontSrc = [
     "'self'",
     "data:",
-    "https://vercel.live",
-    "https://assets.vercel.com",
+    ...(allowVercelLive
+      ? ["https://vercel.live", "https://assets.vercel.com"]
+      : []),
   ].join(" ");
 
   const connectSrc = [
@@ -84,9 +87,13 @@ function buildContentSecurityPolicy(nonce: string): string {
     "https://apis.google.com",
     "https://www.gstatic.com",
     "https://accounts.google.com",
-    "https://vercel.live",
-    "https://*.pusher.com",
-    "wss://*.pusher.com",
+    ...(allowVercelLive
+      ? [
+          "https://vercel.live",
+          "https://*.pusher.com",
+          "wss://*.pusher.com",
+        ]
+      : []),
   ].join(" ");
 
   const frameSrc = [
@@ -94,7 +101,7 @@ function buildContentSecurityPolicy(nonce: string): string {
     "https://*.firebaseapp.com",
     "https://*.web.app",
     "https://accounts.google.com",
-    "https://vercel.live",
+    ...(allowVercelLive ? ["https://vercel.live"] : []),
     customAuthOrigin,
   ]
     .filter(Boolean)

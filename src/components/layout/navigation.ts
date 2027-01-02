@@ -16,6 +16,7 @@ export interface NavItemConfig {
     | "inbox"
     | "flame"
     | "target"
+    | "compass"
     | "sparkles"
     | "settings"
     | "user";
@@ -106,6 +107,13 @@ export const APP_NAV_ITEMS: NavItemConfig[] = [
     moduleKey: "goals",
     railSection: "dock",
     tone: "lavender",
+  },
+  {
+    href: "/life",
+    label: "Life",
+    iconName: "compass",
+    railSection: "dock",
+    tone: "yellow",
   },
   {
     href: "/nutrition",

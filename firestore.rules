@@ -79,6 +79,14 @@ service cloud.firestore {
       allow read: if isOwner(userId);
       allow write: if false;
     }
+    match /users/{userId}/savings_goals/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/savings_contributions/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
     match /users/{userId}/products/{docId} {
       allow read: if isOwner(userId);
       allow write: if false;
@@ -138,6 +146,26 @@ service cloud.firestore {
     match /users/{userId}/nutrition_logs/{docId} {
       allow read: if isOwner(userId);
       allow write: if false;
+    }
+    match /users/{userId}/daily_logs/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/reviews/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/joy_items/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    match /users/{userId}/travel_items/{docId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+    // Hard server-side lock (Q2/Q3): zero direct client reads or writes.
+    match /users/{userId}/future_letters/{docId} {
+      allow read, write: if false;
     }
     match /users/{userId}/habits/{docId} {
       allow read: if isOwner(userId);

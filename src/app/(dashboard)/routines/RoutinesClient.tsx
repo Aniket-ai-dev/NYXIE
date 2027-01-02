@@ -12,6 +12,7 @@ import {
   Select,
   StatusBanner,
 } from "@/components/ui/primitives";
+import { formatRecurrenceLabel } from "@/lib/format/labels";
 import { apiMutate } from "@/lib/client/api";
 import { RRULE_PRESETS } from "@/modules/routine/rrule";
 import type { RoutineItemRow, RoutineRow } from "@/modules/routine/types";
@@ -272,7 +273,7 @@ export function RoutinesClient({
                     </div>
                     <p className="mt-1 text-xs text-[var(--text-muted)]">
                       {routine.start_time_local} ({routine.timezone}) ·{" "}
-                      {routine.rrule_text}
+                      {formatRecurrenceLabel(routine.rrule_text)}
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">

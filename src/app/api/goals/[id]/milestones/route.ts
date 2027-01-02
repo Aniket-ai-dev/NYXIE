@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireApiContext } from "@/lib/security/api-guard";
 import { toSafeErrorResponse } from "@/lib/security/sanitize";
+import { entityIdSchema } from "@/lib/validation/ids";
 import {
   createMilestoneSchema,
   toggleMilestoneSchema,
@@ -13,7 +14,7 @@ import {
 } from "@/modules/goals/service";
 
 const deleteMilestoneSchema = z.object({
-  milestoneId: z.string().uuid(),
+  milestoneId: entityIdSchema,
 });
 
 export async function POST(

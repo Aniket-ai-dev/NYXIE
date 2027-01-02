@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const isDev = process.env.NODE_ENV !== "production";
+// Q1 decision: restrict Vercel Live / Toolbar origins to development and preview only.
+const allowVercelLive = isDev || process.env.VERCEL_ENV === "preview";
 
 const rawAuthDomain = process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN?.trim() ?? "";
 const customAuthOrigin =
@@ -15,7 +17,7 @@ const frameSrcList = [
   "https://*.firebaseapp.com",
   "https://*.web.app",
   "https://accounts.google.com",
-  "https://vercel.live",
+  ...(allowVercelLive ? ["https://vercel.live"] : []),
   customAuthOrigin,
 ]
   .filter(Boolean)
@@ -23,11 +25,11 @@ const frameSrcList = [
 
 const staticFallbackCsp = [
   "default-src 'self'",
-  `script-src 'self'${isDev ? " 'unsafe-eval'" : ""} https://www.googletagmanager.com https://apis.google.com https://www.gstatic.com https://vercel.live`,
-  "style-src 'self' 'unsafe-inline' https://vercel.live",
-  "img-src 'self' data: blob: https://firebasestorage.googleapis.com https://storage.googleapis.com https://*.google-analytics.com https://www.googletagmanager.com https://*.googleusercontent.com https://vercel.live https://vercel.com",
-  "font-src 'self' data: https://vercel.live https://assets.vercel.com",
-  "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com https://firebasestorage.googleapis.com https://*.google-analytics.com https://analytics.google.com https://www.googletagmanager.com https://apis.google.com https://www.gstatic.com https://accounts.google.com https://vercel.live https://*.pusher.com wss://*.pusher.com",
+  `script-src 'self'${isDev ? " 'unsafe-eval'" : ""} https://www.googletagmanager.com https://apis.google.com https://www.gstatic.com${allowVercelLive ? " https://vercel.live" : ""}`,
+  `style-src 'self' 'unsafe-inline'${allowVercelLive ? " https://vercel.live" : ""}`,
+  `img-src 'self' data: blob: https://firebasestorage.googleapis.com https://storage.googleapis.com https://*.google-analytics.com https://www.googletagmanager.com https://*.googleusercontent.com${allowVercelLive ? " https://vercel.live https://vercel.com" : ""}`,
+  `font-src 'self' data:${allowVercelLive ? " https://vercel.live https://assets.vercel.com" : ""}`,
+  `connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com https://firebasestorage.googleapis.com https://*.google-analytics.com https://analytics.google.com https://www.googletagmanager.com https://apis.google.com https://www.gstatic.com https://accounts.google.com${allowVercelLive ? " https://vercel.live https://*.pusher.com wss://*.pusher.com" : ""}`,
   `frame-src ${frameSrcList}`,
   "worker-src 'self'",
   "manifest-src 'self'",

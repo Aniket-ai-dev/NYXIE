@@ -58,6 +58,7 @@ export interface NotificationJobRow {
   status: NotificationJobStatus;
   dedupe_key: string;
   attempts: number;
+  claim_token?: string | null;
   last_error: string | null;
   created_at: string;
   updated_at: string;

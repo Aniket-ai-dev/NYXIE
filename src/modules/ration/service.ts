@@ -950,6 +950,7 @@ export async function confirmShoppingListPurchase(
     actual_total_minor: number;
     wallet_id?: string | null;
     budget_id?: string | null;
+    payment_method?: string;
     currency: string;
     item_actuals?: Array<{
       item_id: string;
@@ -1113,7 +1114,7 @@ export async function confirmShoppingListPurchase(
         amount_minor: input.actual_total_minor,
         currency: input.currency.toUpperCase(),
         category_name: "Groceries & Ration",
-        payment_method: "upi",
+        payment_method: input.payment_method || "upi",
         merchant_or_title: `Ration: ${list.title}`,
         notes: "Confirmed grocery purchase",
         source_module: "ration",
@@ -1300,7 +1301,7 @@ export async function confirmShoppingListPurchase(
       amount_minor: input.actual_total_minor,
       currency: input.currency.toUpperCase(),
       category_name: "Groceries & Ration",
-      payment_method: "upi",
+      payment_method: input.payment_method || "upi",
       merchant_or_title: `Ration: ${list.title}`,
       notes: "Confirmed grocery purchase",
       source_module: "ration",

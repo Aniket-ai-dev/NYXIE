@@ -13,6 +13,7 @@ import {
   Textarea,
 } from "@/components/ui/primitives";
 import { formatUtcInUserTz } from "@/lib/date";
+import { formatAiToolLabel } from "@/lib/format/labels";
 import type {
   AiMessageRow,
   AiPreferencesRow,
@@ -428,7 +429,7 @@ export function AssistantClient({
                                   {getModuleBadgeLabel(act)}
                                 </Badge>
                                 <span className="text-xs font-bold text-[var(--text-muted)]">
-                                  {act.toolName}
+                                  {formatAiToolLabel(act.toolName)}
                                 </span>
                               </div>
                               <Badge

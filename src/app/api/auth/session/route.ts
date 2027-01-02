@@ -171,7 +171,7 @@ export async function POST(request: NextRequest) {
     response.cookies.set(FIREBASE_SESSION_COOKIE, sessionCookie, {
       httpOnly: true,
       sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
+      secure: isHttpsRequest(request) || process.env.VERCEL_ENV === "production",
       path: "/",
       maxAge: SESSION_DURATION_MS / 1000,
     });
@@ -187,18 +187,35 @@ export async function POST(request: NextRequest) {
  * offline-resilient sign-out cleanup (FIX-020).
  */
 export async function DELETE(request: NextRequest) {
+  const clientIp = getTrustedClientIp(request);
   try {
     if (!verifySameOriginRequest(request)) {
       recordSecurityEvent("csrf.blocked", {
         method: "DELETE",
         path: "/api/auth/session",
-        ip: getTrustedClientIp(request),
+        ip: clientIp,
       });
       throw new AppHttpError(
         "Cross-origin request blocked.",
         403,
         "CSRF_FORBIDDEN"
       );
+    }
+
+    const rate = await checkRateLimitAsync(
+      `auth:session-delete:${clientIp}`,
+      20,
+      60_000
+    );
+    if (rate.unavailable) {
+      throw new AppHttpError(
+        "Service temporarily unavailable.",
+        503,
+        "RATE_LIMIT_UNAVAILABLE"
+      );
+    }
+    if (!rate.allowed) {
+      throw new AppHttpError("Too many requests.", 429, "RATE_LIMITED");
     }
 
     const harnessToken = request.cookies.get(LOCAL_SESSION_COOKIE)?.value;

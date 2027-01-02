@@ -1,7 +1,13 @@
 import crypto from "node:crypto";
 import { isFirebaseConfigured, isLocalHarnessAllowed } from "@/lib/env";
 import { getAdminDb } from "@/lib/firebase/admin";
-import { runIdempotentCreate, userCollection } from "@/lib/firebase/firestore";
+import {
+  readIdempotencyRecord,
+  runIdempotentCreate,
+  userCollection,
+  writeIdempotencyRecord,
+} from "@/lib/firebase/firestore";
+import { computeChangedFields } from "@/lib/offline/conflict";
 import { AppHttpError, sanitizePlainText } from "@/lib/security/sanitize";
 import { enqueueNotificationJob } from "@/modules/notifications/scheduler";
 import {
@@ -179,53 +185,123 @@ export async function updateTask(
       | "color_tag"
       | "checklist"
     >
-  >
+  > & { append_note?: string; expected_updated_at?: string },
+  idempotencyKey?: string | null
 ): Promise<TaskRow> {
+  const {
+    append_note: rawAppendNote,
+    expected_updated_at: expectedUpdatedAt,
+    ...docPatch
+  } = patch;
+  const appendNote = rawAppendNote ? sanitizePlainText(rawAppendNote, 500) : "";
   const now = new Date().toISOString();
   const completedAtPatch =
-    patch.status === "completed"
-      ? patch.completed_at ?? now
-      : patch.status !== undefined
+    docPatch.status === "completed"
+      ? docPatch.completed_at ?? now
+      : docPatch.status !== undefined
         ? null
-        : patch.completed_at;
+        : docPatch.completed_at;
+
+  const mergeNotes = (existingNotes: string) => {
+    const base = docPatch.notes !== undefined ? docPatch.notes : existingNotes;
+    if (!appendNote) return base;
+    return (base ? `${base}\n\n${appendNote}` : appendNote).slice(0, 2000);
+  };
 
   if (isFirebaseConfigured()) {
     const db = getAdminDb();
     if (!db) throw new AppHttpError("Firestore unavailable", 503);
     const ref = userCollection(db, userId, "tasks").doc(taskId);
-    const snap = await ref.get();
-    if (!snap.exists) throw new AppHttpError("Task not found", 404, "NOT_FOUND");
-    const cur = snap.data() as TaskRow;
-    const sanitizedChecklist = sanitizeChecklist(patch.checklist);
-    const next: TaskRow = {
-      ...cur,
-      ...patch,
-      title:
-        patch.title !== undefined
-          ? sanitizePlainText(patch.title, 160)
-          : cur.title,
-      checklist:
-        sanitizedChecklist !== undefined ? sanitizedChecklist : cur.checklist,
-      completed_at:
-        completedAtPatch !== undefined ? completedAtPatch : cur.completed_at,
-      updated_at: now,
-    };
-    await ref.set(next);
-    return next;
+    return db.runTransaction(async (tx) => {
+      const idem = await readIdempotencyRecord(
+        tx,
+        db,
+        userId,
+        `tasks:patch:${taskId}`,
+        idempotencyKey
+      );
+      if (idem?.response) {
+        return idem.response as TaskRow;
+      }
+      const snap = await tx.get(ref);
+      if (!snap.exists) throw new AppHttpError("Task not found", 404, "NOT_FOUND");
+      const cur = snap.data() as TaskRow;
+      if (expectedUpdatedAt && cur.updated_at !== expectedUpdatedAt) {
+        throw new AppHttpError(
+          "Task was updated on another device.",
+          409,
+          "EDIT_CONFLICT",
+          undefined,
+          {
+            serverVersion: cur as unknown as Record<string, unknown>,
+            clientPatch: docPatch as Record<string, unknown>,
+            changedFields: computeChangedFields(
+              cur as unknown as Record<string, unknown>,
+              docPatch as Record<string, unknown>
+            ),
+          }
+        );
+      }
+      const sanitizedChecklist = sanitizeChecklist(docPatch.checklist);
+      const next: TaskRow = {
+        ...cur,
+        ...docPatch,
+        notes: mergeNotes(cur.notes),
+        title:
+          docPatch.title !== undefined
+            ? sanitizePlainText(docPatch.title, 160)
+            : cur.title,
+        checklist:
+          sanitizedChecklist !== undefined ? sanitizedChecklist : cur.checklist,
+        completed_at:
+          completedAtPatch !== undefined ? completedAtPatch : cur.completed_at,
+        updated_at: now,
+      };
+      tx.set(ref, next);
+      writeIdempotencyRecord(
+        tx,
+        db,
+        userId,
+        `tasks:patch:${taskId}`,
+        "PATCH",
+        "tasks",
+        taskId,
+        idempotencyKey,
+        next
+      );
+      return next;
+    });
   }
 
   if (!isLocalHarnessAllowed()) throw new AppHttpError("Database unavailable", 503);
-  const sanitizedChecklist = sanitizeChecklist(patch.checklist);
+  const sanitizedChecklist = sanitizeChecklist(docPatch.checklist);
   const updated = mutateHarnessCollection<TaskRow>("tasks", userId, (allRows) => {
     let found: TaskRow | null = null;
     const nextRows = allRows.map((t) => {
       if (t.id === taskId && t.user_id === userId) {
+        if (expectedUpdatedAt && t.updated_at !== expectedUpdatedAt) {
+          throw new AppHttpError(
+            "Task was updated on another device.",
+            409,
+            "EDIT_CONFLICT",
+            undefined,
+            {
+              serverVersion: t as unknown as Record<string, unknown>,
+              clientPatch: docPatch as Record<string, unknown>,
+              changedFields: computeChangedFields(
+                t as unknown as Record<string, unknown>,
+                docPatch as Record<string, unknown>
+              ),
+            }
+          );
+        }
         found = {
           ...t,
-          ...patch,
+          ...docPatch,
+          notes: mergeNotes(t.notes),
           title:
-            patch.title !== undefined
-              ? sanitizePlainText(patch.title, 160)
+            docPatch.title !== undefined
+              ? sanitizePlainText(docPatch.title, 160)
               : t.title,
           checklist:
             sanitizedChecklist !== undefined ? sanitizedChecklist : t.checklist,
@@ -243,14 +319,39 @@ export async function updateTask(
   return updated;
 }
 
-export async function deleteTask(userId: string, taskId: string): Promise<void> {
+export async function deleteTask(
+  userId: string,
+  taskId: string,
+  idempotencyKey?: string | null
+): Promise<void> {
   if (isFirebaseConfigured()) {
     const db = getAdminDb();
     if (!db) throw new AppHttpError("Firestore unavailable", 503);
     const ref = userCollection(db, userId, "tasks").doc(taskId);
-    const snap = await ref.get();
-    if (!snap.exists) throw new AppHttpError("Task not found", 404, "NOT_FOUND");
-    await ref.delete();
+    await db.runTransaction(async (tx) => {
+      const idem = await readIdempotencyRecord(
+        tx,
+        db,
+        userId,
+        `tasks:delete:${taskId}`,
+        idempotencyKey
+      );
+      if (idem) return;
+      const snap = await tx.get(ref);
+      if (!snap.exists) throw new AppHttpError("Task not found", 404, "NOT_FOUND");
+      tx.delete(ref);
+      writeIdempotencyRecord(
+        tx,
+        db,
+        userId,
+        `tasks:delete:${taskId}`,
+        "DELETE",
+        "tasks",
+        taskId,
+        idempotencyKey,
+        { deleted: true }
+      );
+    });
     return;
   }
   if (!isLocalHarnessAllowed()) throw new AppHttpError("Database unavailable", 503);
@@ -879,25 +980,59 @@ export async function updateReminder(
 
     const scheduleChanged =
       patch.remind_at !== undefined && patch.remind_at !== prev.remind_at;
-    const dismissed = patch.status === "dismissed";
-    if (scheduleChanged || dismissed) {
+    const contentChanged =
+      (patch.title !== undefined && patch.title !== prev.title) ||
+      (patch.notes !== undefined && patch.notes !== prev.notes) ||
+      (patch.category !== undefined && patch.category !== prev.category);
+    const dismissed = patch.status === "dismissed" || patch.status === "completed";
+    const reactivated =
+      (prev.status === "dismissed" || prev.status === "completed") &&
+      (next.status === "active" || next.status === "snoozed");
+    if (scheduleChanged || dismissed || contentChanged || reactivated) {
       const jobsSnap = await db
         .collection("notification_jobs")
         .where("user_id", "==", userId)
         .where("reminder_id", "==", reminderId)
         .get();
-      const cancelDocs = jobsSnap.docs.filter((doc) => {
+      const pendingOrDeferred = jobsSnap.docs.filter((doc) => {
         const st = (doc.data() as { status?: string }).status;
         return st === "pending" || st === "deferred";
       });
-      if (cancelDocs.length > 0) {
-        const batch = db.batch();
-        cancelDocs.forEach((doc) =>
-          batch.update(doc.ref, { status: "cancelled", updated_at: now })
-        );
-        await batch.commit();
+      if (scheduleChanged || dismissed) {
+        if (pendingOrDeferred.length > 0) {
+          const batch = db.batch();
+          pendingOrDeferred.forEach((doc) =>
+            batch.update(doc.ref, { status: "cancelled", updated_at: now })
+          );
+          await batch.commit();
+        }
+        if (!dismissed && next.status !== "dismissed" && next.status !== "completed" && scheduleChanged) {
+          await enqueueNotificationJob({
+            userId,
+            reminderId: next.id,
+            category: next.category,
+            title: next.title,
+            body: next.notes,
+            scheduledForUtc: next.remind_at,
+            dedupeKey: `reminder:${next.id}:${next.remind_at}`,
+            actionUrl: "/reminders",
+          });
+        }
+      } else if (contentChanged && !dismissed) {
+        if (pendingOrDeferred.length > 0) {
+          const batch = db.batch();
+          pendingOrDeferred.forEach((doc) =>
+            batch.update(doc.ref, {
+              title: next.title,
+              body: next.notes,
+              category: next.category,
+              updated_at: now,
+            })
+          );
+          await batch.commit();
+        }
       }
-      if (!dismissed && next.status !== "dismissed" && scheduleChanged) {
+      if (reactivated && !scheduleChanged && next.remind_at > now) {
         await enqueueNotificationJob({
           userId,
           reminderId: next.id,
@@ -905,7 +1040,7 @@ export async function updateReminder(
           title: next.title,
           body: next.notes,
           scheduledForUtc: next.remind_at,
-          dedupeKey: `reminder:${next.id}:${next.remind_at}`,
+          dedupeKey: `reminder:${next.id}:${next.remind_at}:reactivated:${now}`,
           actionUrl: "/reminders",
         });
       }
@@ -936,25 +1071,72 @@ export async function updateReminder(
   const prevRow = previous as ReminderRow;
   const scheduleChanged =
     patch.remind_at !== undefined && patch.remind_at !== prevRow.remind_at;
-  const dismissed = patch.status === "dismissed";
-  if (scheduleChanged || dismissed) {
-    mutateHarnessCollection<{
-      id: string;
-      user_id: string;
-      reminder_id?: string | null;
-      status: string;
-      updated_at: string;
-    }>("notification_jobs", userId, (allRows) => ({
-      nextRows: allRows.map((j) =>
-        j.user_id === userId &&
-        j.reminder_id === reminderId &&
-        (j.status === "pending" || j.status === "deferred")
-          ? { ...j, status: "cancelled", updated_at: now }
-          : j
-      ),
-      result: true,
-    }));
-    if (!dismissed && updated.status !== "dismissed" && scheduleChanged) {
+  const contentChanged =
+    (patch.title !== undefined && patch.title !== prevRow.title) ||
+    (patch.notes !== undefined && patch.notes !== prevRow.notes) ||
+    (patch.category !== undefined && patch.category !== prevRow.category);
+  const dismissed = patch.status === "dismissed" || patch.status === "completed";
+  const reactivated =
+    (prevRow.status === "dismissed" || prevRow.status === "completed") &&
+    (updated.status === "active" || updated.status === "snoozed");
+  if (scheduleChanged || dismissed || contentChanged || reactivated) {
+    if (scheduleChanged || dismissed) {
+      mutateHarnessCollection<{
+        id: string;
+        user_id: string;
+        reminder_id?: string | null;
+        status: string;
+        updated_at: string;
+      }>("notification_jobs", userId, (allRows) => ({
+        nextRows: allRows.map((j) =>
+          j.user_id === userId &&
+          j.reminder_id === reminderId &&
+          (j.status === "pending" || j.status === "deferred")
+            ? { ...j, status: "cancelled", updated_at: now }
+            : j
+        ),
+        result: true,
+      }));
+      if (!dismissed && updated.status !== "dismissed" && updated.status !== "completed" && scheduleChanged) {
+        await enqueueNotificationJob({
+          userId,
+          reminderId: updated.id,
+          category: updated.category,
+          title: updated.title,
+          body: updated.notes,
+          scheduledForUtc: updated.remind_at,
+          dedupeKey: `reminder:${updated.id}:${updated.remind_at}`,
+          actionUrl: "/reminders",
+        });
+      }
+    } else if (contentChanged && !dismissed) {
+      mutateHarnessCollection<{
+        id: string;
+        user_id: string;
+        reminder_id?: string | null;
+        status: string;
+        title?: string;
+        body?: string;
+        category?: string;
+        updated_at: string;
+      }>("notification_jobs", userId, (allRows) => ({
+        nextRows: allRows.map((j) =>
+          j.user_id === userId &&
+          j.reminder_id === reminderId &&
+          (j.status === "pending" || j.status === "deferred")
+            ? {
+                ...j,
+                title: updated.title,
+                body: updated.notes,
+                category: updated.category,
+                updated_at: now,
+              }
+            : j
+        ),
+        result: true,
+      }));
+    }
+    if (reactivated && !scheduleChanged && updated.remind_at > now) {
       await enqueueNotificationJob({
         userId,
         reminderId: updated.id,
@@ -962,7 +1144,7 @@ export async function updateReminder(
         title: updated.title,
         body: updated.notes,
         scheduledForUtc: updated.remind_at,
-        dedupeKey: `reminder:${updated.id}:${updated.remind_at}`,
+        dedupeKey: `reminder:${updated.id}:${updated.remind_at}:reactivated:${now}`,
         actionUrl: "/reminders",
       });
     }

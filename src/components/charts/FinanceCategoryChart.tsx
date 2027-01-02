@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { formatMinorCurrency } from "@/lib/money";
+import { formatMinorCurrency, getCurrencyMinorDigits } from "@/lib/money";
 
 const BRUTAL_BAR_COLORS = [
   "#C4A1FF",
@@ -36,10 +36,11 @@ export function FinanceCategoryChart({
     );
   }
 
+  const divisor = 10 ** getCurrencyMinorDigits(currency);
   const chartData = data.slice(0, 6).map((item) => ({
     name: item.category,
     amountMinor: item.amountMinor,
-    majorValue: item.amountMinor / 100,
+    majorValue: item.amountMinor / divisor,
   }));
 
   return (
@@ -57,7 +58,7 @@ export function FinanceCategoryChart({
             tick={{ fontSize: 11, fill: "var(--text-secondary)", fontWeight: 600 }}
             axisLine={{ stroke: "var(--border-ink)", strokeWidth: 2 }}
             tickLine={false}
-            width={50}
+            width={56}
           />
           <Tooltip
             formatter={(_val, _name, item) => {
@@ -78,7 +79,7 @@ export function FinanceCategoryChart({
           <Bar
             dataKey="majorValue"
             radius={[8, 8, 0, 0]}
-            stroke="#111111"
+            stroke="var(--border-ink)"
             strokeWidth={2}
           >
             {chartData.map((entry, idx) => (
@@ -90,6 +91,23 @@ export function FinanceCategoryChart({
           </Bar>
         </BarChart>
       </ResponsiveContainer>
+      <table className="sr-only">
+        <caption>Actual spending by category ({currency})</caption>
+        <thead>
+          <tr>
+            <th>Category</th>
+            <th>Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          {chartData.map((item) => (
+            <tr key={item.name}>
+              <td>{item.name}</td>
+              <td>{formatMinorCurrency(item.amountMinor, currency)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

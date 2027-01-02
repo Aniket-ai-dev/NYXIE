@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CANONICAL_DASHBOARD_WIDGET_IDS } from "@/lib/dashboard/widgets";
 import { isValidIanaTimezone } from "@/lib/date";
 import { isSupportedCurrencyCode } from "@/lib/money";
 
@@ -50,3 +51,20 @@ export const weekStartsOnSchema = z
   .max(6);
 
 export const themeModeSchema = z.enum(["light", "dark", "high_contrast"]);
+
+export const dashboardWidgetIdSchema = z.enum(CANONICAL_DASHBOARD_WIDGET_IDS);
+
+export const dashboardWidgetPrefSchema = z.object({
+  id: z.string().trim().min(1).max(60),
+  visible: z.boolean(),
+  order: z.number().int().min(0).max(100),
+});
+
+export const patchDashboardWidgetsSchema = z.union([
+  z.object({
+    reset: z.literal(true),
+  }),
+  z.object({
+    dashboard_widgets: z.array(dashboardWidgetPrefSchema).max(32),
+  }),
+]);

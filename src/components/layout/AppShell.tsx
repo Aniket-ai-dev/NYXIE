@@ -8,13 +8,14 @@ import {
   Calendar,
   CheckSquare,
   Clock,
+  Compass,
   Flame,
   HelpCircle,
   Inbox,
   LayoutDashboard,
   LayoutGrid,
-  Pencil,
   Plus,
+  Search,
   Settings,
   ShoppingBasket,
   Sparkles,
@@ -26,6 +27,8 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { APP_CONFIG } from "@/lib/config";
+import type { CriticalAlertItem } from "@/lib/dashboard/widgets";
+import { apiMutate } from "@/lib/client/api";
 import { cn } from "@/lib/utils";
 import { OfflineSyncBanner } from "@/components/pwa/OfflineSyncBanner";
 import {
@@ -43,6 +46,11 @@ import {
   PASTEL_TONE_STYLES,
 } from "@/components/ui/primitives";
 import type { EnabledModulesMap } from "@/types/database";
+import {
+  CommandPaletteModal,
+  type CommandPaletteTab,
+} from "./CommandPaletteModal";
+import { CriticalAlertsStrip } from "./CriticalAlertsStrip";
 import {
   APP_NAV_ITEMS,
   filterNavByModules,
@@ -83,6 +91,8 @@ function NavIcon({
       return <Flame {...props} />;
     case "target":
       return <Target {...props} />;
+    case "compass":
+      return <Compass {...props} />;
     case "sparkles":
       return <Sparkles {...props} />;
     case "user":
@@ -92,49 +102,18 @@ function NavIcon({
   }
 }
 
-const QUICK_CREATE_LINKS = [
-  { href: "/tasks", label: "Add Task", hint: "Deadline or recurring", tone: "bg-[#FFB2EF]" },
-  {
-    href: "/finance/transactions/new",
-    label: "Add Expense / Income",
-    hint: "Log transaction",
-    tone: "bg-[#69D2E7]",
-  },
-  {
-    href: "/ration/lists",
-    label: "New Shopping List",
-    hint: "Monthly ration or grocery",
-    tone: "bg-[#BAFCA2]",
-  },
-  {
-    href: "/reminders",
-    label: "Schedule Reminder",
-    hint: "Time-locked alert",
-    tone: "bg-[#FFDB58]",
-  },
-  {
-    href: "/habits",
-    label: "Log Habit",
-    hint: "Keep your streak alive",
-    tone: "bg-[#C4A1FF]",
-  },
-  {
-    href: "/nutrition/log",
-    label: "Log Meal",
-    hint: "Calories & macros",
-    tone: "bg-[#FFA07A]",
-  },
-];
-
 export function AppShell({
   userId = "guest",
   displayName,
   avatarUrl,
   currency = "INR",
+  timezone = APP_CONFIG.defaultTimezone,
+  todayLocal,
   enabledModules,
   themeMode = "light",
   unreadNotifications = 0,
   welcomeTourCompleted = true,
+  criticalAlerts = [],
   rightPanel,
   children,
 }: {
@@ -142,20 +121,72 @@ export function AppShell({
   displayName: string;
   avatarUrl?: string | null;
   currency?: string;
+  timezone?: string;
+  todayLocal?: string;
   enabledModules: EnabledModulesMap;
   themeMode?: "light" | "dark" | "high_contrast";
   unreadNotifications?: number;
   welcomeTourCompleted?: boolean;
+  criticalAlerts?: CriticalAlertItem[];
   rightPanel?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteTab, setPaletteTab] = useState<CommandPaletteTab>("create");
   const [previewTheme, setPreviewTheme] = useState<{
     base: "light" | "dark" | "high_contrast";
     next: "light" | "dark" | "high_contrast";
   } | null>(null);
+
+  const effectiveTodayLocal = todayLocal ?? new Date().toISOString().slice(0, 10);
+
+  function openPalette(tab: CommandPaletteTab = "create") {
+    setPaletteTab(tab);
+    setPaletteOpen(true);
+  }
+
+  async function handleSelectTheme(next: "light" | "dark" | "high_contrast") {
+    setPreviewTheme({ base: themeMode, next });
+    await apiMutate("/api/preferences/theme", {
+      method: "PATCH",
+      body: { theme_mode: next },
+    });
+  }
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.isComposing) return;
+      const target = e.target as HTMLElement | null;
+      const isTextField =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
+        target?.isContentEditable ||
+        target?.getAttribute("role") === "textbox";
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteTab("search");
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (
+        !isTextField &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "q"
+      ) {
+        e.preventDefault();
+        setPaletteTab("create");
+        setPaletteOpen(true);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const activeTheme: "light" | "dark" | "high_contrast" =
     previewTheme && previewTheme.base === themeMode
@@ -231,6 +262,12 @@ export function AppShell({
         data-theme={activeTheme}
         className="obsidian-shell min-h-screen w-full text-[var(--text-primary)]"
       >
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[70] focus:rounded-xl focus:border-2 focus:border-[#111111] focus:bg-[#F4D738] focus:px-4 focus:py-2 focus:text-xs focus:font-extrabold focus:text-[#111111]"
+      >
+        Skip to main content
+      </a>
       {/* Mobile & Tablet Neo-Brutalist Profile Header (< lg) matching reference mockups */}
       <header className="sticky top-0 z-30 border-b-2 border-[var(--border-ink)] bg-[var(--bg-canvas)] lg:hidden">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-2.5 px-3.5 py-2.5 sm:px-5">
@@ -269,6 +306,15 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={launchDashboardTour}
+              aria-label="Interactive Guide"
+              title="Interactive Guide"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full border-2 border-[var(--border-ink)] bg-[#FDFD96] text-[#111111] shadow-[2px_2px_0_var(--shadow-ink)] hover:bg-[#F4D738] transition-colors cursor-pointer"
+            >
+              <HelpCircle className="h-4 w-4" aria-hidden="true" />
+            </button>
             <Link
               href="/notifications"
               aria-label="Open notification center"
@@ -286,7 +332,7 @@ export function AppShell({
               aria-label="Open settings"
               className="inline-flex h-10 w-10 items-center justify-center rounded-full border-2 border-[#111111] bg-[#87CEEB] text-[#111111] shadow-[2px_2px_0_#111111] hover:bg-[#69D2E7] transition-colors"
             >
-              <Pencil className="h-4 w-4" aria-hidden="true" />
+              <Settings className="h-4 w-4" aria-hidden="true" />
             </Link>
           </div>
         </div>
@@ -345,45 +391,23 @@ export function AppShell({
         </div>
       </BrutalBottomSheet>
 
-      {/* Floating Quick-Add Sheet (triggered by + FAB or Desktop Rail +) */}
-      <BrutalBottomSheet
-        open={quickAddOpen}
-        onClose={() => setQuickAddOpen(false)}
-        title="Quick Create"
-      >
-        <div className="grid gap-2.5 sm:grid-cols-2">
-          {QUICK_CREATE_LINKS.map((q) => (
-            <Link
-              key={q.href}
-              href={q.href}
-              onClick={() => setQuickAddOpen(false)}
-              className="group flex items-center gap-3 rounded-2xl border-2 border-[var(--border-ink)] bg-[var(--surface-card)] p-3 shadow-[2px_2px_0_var(--shadow-ink)] hover:bg-[#FDFD96] hover:text-[#111111] transition-colors"
-            >
-              <span
-                className={cn(
-                  "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-2 border-[#111111]",
-                  q.tone
-                )}
-              >
-                <Plus className="h-4 w-4 text-[#111111]" />
-              </span>
-              <span className="min-w-0">
-                <span className="block text-sm font-extrabold text-[var(--text-primary)] group-hover:text-[#111111] truncate">
-                  {q.label}
-                </span>
-                <span className="block text-xs text-[var(--text-secondary)] group-hover:text-[#434343] truncate">
-                  {q.hint}
-                </span>
-              </span>
-            </Link>
-          ))}
-        </div>
-      </BrutalBottomSheet>
+      {/* Unified Command Palette (Ctrl+K / Cmd+K / Q / Mobile +) */}
+      <CommandPaletteModal
+        open={paletteOpen}
+        initialTab={paletteTab}
+        onClose={() => setPaletteOpen(false)}
+        enabledModules={enabledModules}
+        currency={currency}
+        timezone={timezone}
+        todayLocal={effectiveTodayLocal}
+        activeTheme={activeTheme}
+        onSelectTheme={handleSelectTheme}
+      />
 
       {/* Main Neo-Brutalist Frame Container */}
       <div className="mx-auto flex min-h-screen w-full max-w-[1540px] gap-4 px-3 pt-3 pb-[calc(7.5rem+env(safe-area-inset-bottom))] sm:px-5 sm:pt-4 lg:pb-6">
         {/* Main Content Workspace */}
-        <main className="min-w-0 flex-1 flex flex-col gap-3.5">
+        <main id="main-content" className="min-w-0 flex-1 flex flex-col gap-3.5">
           {/* Desktop Top Profile & Module Strip (>= lg) */}
           <div className="hidden lg:flex items-center justify-between rounded-[20px] border-2 border-[var(--border-ink)] bg-[var(--surface-card)] px-5 py-2.5 shadow-[3px_3px_0_var(--shadow-ink)]">
             <div className="flex items-center gap-3 min-w-0">
@@ -403,15 +427,28 @@ export function AppShell({
             <div className="flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => setQuickAddOpen(true)}
+                onClick={() => openPalette("search")}
+                aria-label="Open command palette search"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border-2 border-[var(--border-ink)] bg-[var(--surface-elevated)] px-3 text-xs font-bold text-[var(--text-primary)] shadow-[2px_2px_0_var(--shadow-ink)] hover:bg-[#FDFD96] hover:text-[#111111] cursor-pointer"
+              >
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Search</span>
+                <kbd className="rounded border border-[var(--border-ink)] bg-[var(--surface-card)] px-1 text-[10px] font-extrabold">
+                  Ctrl+K
+                </kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => openPalette("create")}
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl border-2 border-[#111111] bg-[#F4D738] px-3.5 text-xs font-bold text-[#111111] shadow-[2px_2px_0_#111111] hover:bg-[#FFDB58] cursor-pointer brutal-press"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Quick Add
               </button>
               <button
                 type="button"
                 onClick={launchDashboardTour}
+                aria-label="Interactive Guide"
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl border-2 border-[#111111] bg-[#FDFD96] px-3 text-xs font-bold text-[#111111] shadow-[2px_2px_0_#111111] hover:bg-[#F4D738] cursor-pointer brutal-press"
               >
                 <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
@@ -421,7 +458,7 @@ export function AppShell({
                 href="/notifications"
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl border-2 border-[var(--border-ink)] bg-[var(--surface-card)] px-3.5 text-xs font-bold text-[var(--text-primary)] shadow-[2px_2px_0_var(--shadow-ink)] hover:bg-[#FDFD96] hover:text-[#111111] transition-colors"
               >
-                <Bell className="h-3.5 w-3.5" />
+                <Bell className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Inbox</span>
                 {unreadNotifications > 0 ? (
                   <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-[#111111] bg-[#FF6B6B] px-1 text-[10px] font-extrabold text-white tabular-nums">
@@ -446,6 +483,11 @@ export function AppShell({
 
           <MascotWalkthroughBanner />
 
+          <CriticalAlertsStrip
+            userId={userId !== "guest" ? userId : undefined}
+            serverAlerts={criticalAlerts}
+          />
+
           <OfflineSyncBanner userId={userId !== "guest" ? userId : undefined} />
 
           {/* Main Route Canvas: dashboard and calendar compose their own Neo-Brutalist card sections */}
@@ -468,7 +510,7 @@ export function AppShell({
         {/* Signature Far-Right Neo-Brutalist Yellow Navigation Rail (Desktop >= lg) */}
         <aside
           aria-label="Primary sidebar navigation"
-          className="hidden lg:flex w-[68px] shrink-0 flex-col items-center justify-between rounded-[24px] border-2 border-[#111111] bg-[#F4D738] py-3.5 text-[#111111] shadow-[4px_4px_0_#111111] sticky top-4 max-h-[calc(100vh-2rem)]"
+          className="hidden lg:flex w-[68px] shrink-0 flex-col items-center justify-between overflow-y-auto no-scrollbar rounded-[24px] border-2 border-[#111111] bg-[#F4D738] py-3.5 text-[#111111] shadow-[4px_4px_0_#111111] sticky top-4 max-h-[calc(100vh-2rem)]"
         >
           {/* Top Avatar & Quick Add (+) */}
           <div className="flex flex-col items-center gap-2.5">
@@ -486,12 +528,12 @@ export function AppShell({
             </Link>
             <button
               type="button"
-              onClick={() => setQuickAddOpen((v) => !v)}
-              title="Quick Create"
+              onClick={() => openPalette("create")}
+              title="Command Palette / Quick Create (Ctrl+K)"
               aria-label="Quick create menu"
               className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-[#111111] bg-[#FFFDF7] text-[#111111] shadow-[2px_2px_0_#111111] hover:bg-[#111111] hover:text-[#F4D738] transition-colors cursor-pointer"
             >
-              <Plus className="h-4 w-4" />
+              <Plus className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
 
@@ -510,6 +552,7 @@ export function AppShell({
                   href={item.href}
                   title={item.label}
                   aria-label={item.label}
+                  aria-current={active ? "page" : undefined}
                   className={cn(
                     "relative flex h-10 w-10 items-center justify-center rounded-xl transition-all",
                     active
@@ -540,6 +583,7 @@ export function AppShell({
                     href={item.href}
                     title={item.label}
                     aria-label={item.label}
+                    aria-current={active ? "page" : undefined}
                     className={cn(
                       "flex h-8 w-8 items-center justify-center rounded-xl transition-colors",
                       active
@@ -559,7 +603,7 @@ export function AppShell({
       {/* Signature Yellow Circular Floating Action Button (+) on Mobile (< lg) */}
       <button
         type="button"
-        onClick={() => setQuickAddOpen(true)}
+        onClick={() => openPalette("create")}
         aria-label="Quick create item"
         className="fixed right-4 bottom-[calc(6.1rem+env(safe-area-inset-bottom))] z-30 flex h-14 w-14 items-center justify-center rounded-full border-2 border-[#111111] bg-[#F4D738] text-[#111111] shadow-[3px_3px_0_#111111] hover:bg-[#FFDB58] brutal-press cursor-pointer lg:hidden"
       >

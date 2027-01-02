@@ -1,7 +1,16 @@
-import { getOfflineDb, type SyncQueueItem } from "./db";
+import { NYXIE_QUEUE_UPDATED_EVENT } from "@/lib/constants";
+import { clearAllFocusSessions } from "@/lib/focus/session";
+import {
+  getOfflineDb,
+  type SyncConflictDetail,
+  type SyncQueueItem,
+} from "./db";
 
 export const OFFLINE_MAX_RETRIES = 5;
 const BASE_BACKOFF_MS = 2_000;
+export const SYNC_LEASE_DURATION_MS = 30_000;
+const SYNC_LOCK_NAME = "nyxie-sync-replay";
+const SYNC_CHANNEL_NAME = "nyxie-sync";
 
 export interface SyncStoreAdapter {
   listAll(): Promise<SyncQueueItem[]>;
@@ -33,6 +42,33 @@ const dexieAdapter: SyncStoreAdapter = {
   },
 };
 
+function notifyQueueChanged(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(NYXIE_QUEUE_UPDATED_EVENT));
+  try {
+    if ("BroadcastChannel" in window) {
+      const ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
+      ch.postMessage({ type: "queue-updated", ts: Date.now() });
+      ch.close();
+    }
+  } catch {
+    // BroadcastChannel is optional across older browsers
+  }
+}
+
+export function subscribeCrossTabSyncUpdates(callback: () => void): () => void {
+  if (typeof window === "undefined" || !("BroadcastChannel" in window)) {
+    return () => {};
+  }
+  try {
+    const ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
+    ch.onmessage = () => callback();
+    return () => ch.close();
+  } catch {
+    return () => {};
+  }
+}
+
 export interface OfflineMutationRequest {
   endpoint: string;
   method: "POST" | "PATCH" | "DELETE";
@@ -41,6 +77,7 @@ export interface OfflineMutationRequest {
   title: string;
   idempotencyKey?: string;
   ownerUserId?: string;
+  expectedUpdatedAt?: string;
 }
 
 export interface OfflineMutationResult {
@@ -62,14 +99,22 @@ export async function enqueueOfflineMutation(
   store: SyncStoreAdapter = dexieAdapter
 ): Promise<SyncQueueItem> {
   const ownerUserId = req.ownerUserId ?? getActiveBrowserUserId();
+  const payload =
+    req.method === "PATCH" &&
+    req.expectedUpdatedAt &&
+    req.payload.expected_updated_at === undefined
+      ? { ...req.payload, expected_updated_at: req.expectedUpdatedAt }
+      : req.payload;
+
   const item: Omit<SyncQueueItem, "id"> = {
     idempotencyKey: req.idempotencyKey ?? crypto.randomUUID(),
     endpoint: req.endpoint,
     method: req.method,
-    payload: req.payload,
+    payload,
     entityType: req.entityType,
     title: req.title,
     ownerUserId,
+    expectedUpdatedAt: req.expectedUpdatedAt,
     status: ownerUserId ? "pending" : "quarantined",
     retryCount: 0,
     lastError: ownerUserId
@@ -78,13 +123,15 @@ export async function enqueueOfflineMutation(
     createdAt: new Date().toISOString(),
   };
   const id = await store.add(item);
+  notifyQueueChanged();
   return { ...item, id };
 }
 
 /**
  * Attempts a live idempotent /api/* call when online; if offline or if a
- * network error occurs, serializes the mutation safely into Dexie's syncQueue.
+ * network/5xx error occurs, serializes the mutation safely into Dexie's syncQueue.
  * Validation/server rejections (4xx) are surfaced immediately and NOT silently swallowed.
+ * Savings wallet-to-wallet transfers are strictly online-only (callers must NOT pass them here).
  */
 export async function mutateWithOfflineFallback(
   req: OfflineMutationRequest,
@@ -101,8 +148,27 @@ export async function mutateWithOfflineFallback(
     options?.isOnline ??
     (typeof navigator !== "undefined" ? navigator.onLine : true);
 
+  if (req.endpoint.startsWith("/api/savings/") && req.endpoint.includes("/contribute")) {
+    return {
+      queuedOffline: false,
+      responseOk: false,
+      status: 0,
+      error: "Savings transfers require an active internet connection.",
+    };
+  }
+
+  const effectivePayload =
+    req.method === "PATCH" &&
+    req.expectedUpdatedAt &&
+    req.payload.expected_updated_at === undefined
+      ? { ...req.payload, expected_updated_at: req.expectedUpdatedAt }
+      : req.payload;
+
   if (!online) {
-    await enqueueOfflineMutation({ ...req, idempotencyKey }, store);
+    await enqueueOfflineMutation(
+      { ...req, payload: effectivePayload, idempotencyKey },
+      store
+    );
     return { queuedOffline: true, responseOk: false, status: 0 };
   }
 
@@ -113,13 +179,16 @@ export async function mutateWithOfflineFallback(
         "Content-Type": "application/json",
         "Idempotency-Key": idempotencyKey,
       },
-      body: JSON.stringify(req.payload),
+      body: req.method === "DELETE" ? undefined : JSON.stringify(effectivePayload),
     });
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       if (res.status >= 500) {
-        await enqueueOfflineMutation({ ...req, idempotencyKey }, store);
+        await enqueueOfflineMutation(
+          { ...req, payload: effectivePayload, idempotencyKey },
+          store
+        );
         return { queuedOffline: true, responseOk: false, status: res.status };
       }
       return {
@@ -140,7 +209,10 @@ export async function mutateWithOfflineFallback(
       data,
     };
   } catch {
-    await enqueueOfflineMutation({ ...req, idempotencyKey }, store);
+    await enqueueOfflineMutation(
+      { ...req, payload: effectivePayload, idempotencyKey },
+      store
+    );
     return { queuedOffline: true, responseOk: false, status: 0 };
   }
 }
@@ -156,21 +228,51 @@ export interface ReplaySummary {
 
 let inFlightReplay: Promise<ReplaySummary> | null = null;
 
+async function withCrossTabLock<T>(
+  useLock: boolean,
+  fn: () => Promise<T>
+): Promise<T> {
+  if (
+    useLock &&
+    typeof navigator !== "undefined" &&
+    "locks" in navigator &&
+    typeof navigator.locks?.request === "function"
+  ) {
+    return navigator.locks.request(SYNC_LOCK_NAME, { ifAvailable: true }, async (lock) => {
+      if (!lock) {
+        return {
+          total: 0,
+          synced: 0,
+          conflicts: 0,
+          failed: 0,
+          authRequired: 0,
+          quarantined: 0,
+        } as unknown as T;
+      }
+      return fn();
+    });
+  }
+  return fn();
+}
+
 /**
- * Replays queued operations bound to `activeUserId` in FIFO order (FIX-015).
- * - Legacy or owner-less items are quarantined rather than guessed.
- * - Items belonging to a different user are never replayed.
- * - HTTP 401/403 pauses replay immediately with status `auth_required`.
- * - Permanent 4xx (`400`/`404`/`409`/`422`/`429`) never loop forever.
- * - Transient network / `5xx` errors apply bounded exponential backoff.
+ * Replays queued operations bound to `activeUserId` in FIFO order:
+ * - Multi-tab serialized via `navigator.locks.request("nyxie-sync-replay")` + fallback `syncLeaseUntilMs`.
+ * - Stale `"syncing"` rows whose lease expired are safely reclaimed reusing their ORIGINAL idempotencyKey.
+ * - HTTP 401/403 pauses replay immediately (`auth_required`).
+ * - HTTP 409 captures `serverVersion`/`clientPatch`/`changedFields` for the Sync Conflict Drawer.
+ * - HTTP 400/404/422/429 fail terminally (no infinite retry loops).
+ * - Transient network/5xx errors retry up to 5 times with 2/4/8/16/32s backoff.
  */
 export async function replayOfflineQueue(options?: {
   fetchImpl?: typeof fetch;
   store?: SyncStoreAdapter;
   activeUserId?: string;
   nowMs?: number;
+  leaseDurationMs?: number;
 }): Promise<ReplaySummary> {
-  if (inFlightReplay && !options?.store && !options?.fetchImpl) {
+  const isCustomTest = Boolean(options?.store || options?.fetchImpl);
+  if (inFlightReplay && !isCustomTest) {
     return inFlightReplay;
   }
 
@@ -179,6 +281,7 @@ export async function replayOfflineQueue(options?: {
     const store = options?.store ?? dexieAdapter;
     const currentUserId = options?.activeUserId ?? getActiveBrowserUserId();
     const nowMs = options?.nowMs ?? Date.now();
+    const leaseDurationMs = options?.leaseDurationMs ?? SYNC_LEASE_DURATION_MS;
     const items = await store.listAll();
 
     let synced = 0;
@@ -193,13 +296,25 @@ export async function replayOfflineQueue(options?: {
       if (item.status !== "pending" && item.status !== "syncing") {
         if (item.status === "auth_required") authRequired++;
         if (item.status === "quarantined") quarantined++;
+        if (item.status === "conflict") conflicts++;
         continue;
       }
 
-      // Quarantine legacy v1 items that have no ownerUserId rather than guessing ownership.
+      // Skip items currently leased by another active tab
+      if (
+        item.status === "syncing" &&
+        item.syncLeaseUntilMs !== undefined &&
+        item.syncLeaseUntilMs > nowMs
+      ) {
+        continue;
+      }
+
+      // Quarantine legacy v1 items without ownerUserId rather than guessing ownership.
       if (!item.ownerUserId) {
         await store.update(item.id, {
           status: "quarantined",
+          syncLeaseUntilMs: undefined,
+          attemptId: undefined,
           lastError:
             "Offline item has no owner identity and cannot be synced automatically.",
         });
@@ -207,18 +322,28 @@ export async function replayOfflineQueue(options?: {
         continue;
       }
 
-      // Strictly block replaying queued mutations when active user is unknown or mismatched.
       if (!currentUserId || item.ownerUserId !== currentUserId) {
         continue;
       }
 
-      // Respect exponential backoff window for transient retries.
       if (item.nextRetryAtMs && item.nextRetryAtMs > nowMs) {
         continue;
       }
 
       considered++;
-      await store.update(item.id, { status: "syncing" });
+      const attemptId = crypto.randomUUID();
+      await store.update(item.id, {
+        status: "syncing",
+        attemptId,
+        syncLeaseUntilMs: nowMs + leaseDurationMs,
+      });
+
+      const bodyObj =
+        item.method === "PATCH" &&
+        item.expectedUpdatedAt &&
+        item.payload.expected_updated_at === undefined
+          ? { ...item.payload, expected_updated_at: item.expectedUpdatedAt }
+          : item.payload;
 
       try {
         const res = await fetchFn(item.endpoint, {
@@ -227,7 +352,7 @@ export async function replayOfflineQueue(options?: {
             "Content-Type": "application/json",
             "Idempotency-Key": item.idempotencyKey,
           },
-          body: JSON.stringify(item.payload),
+          body: item.method === "DELETE" ? undefined : JSON.stringify(bodyObj),
         });
 
         if (res.ok) {
@@ -236,12 +361,19 @@ export async function replayOfflineQueue(options?: {
           continue;
         }
 
-        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        const json = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          code?: string;
+          serverVersion?: Record<string, unknown>;
+          clientPatch?: Record<string, unknown>;
+          changedFields?: string[];
+        };
 
-        // Pause immediately on auth/authorization failures (do NOT retry forever).
         if (res.status === 401 || res.status === 403) {
           await store.update(item.id, {
             status: "auth_required",
+            syncLeaseUntilMs: undefined,
+            attemptId: undefined,
             lastError: "Sign in required to sync offline items.",
           });
           authRequired++;
@@ -249,9 +381,25 @@ export async function replayOfflineQueue(options?: {
         }
 
         if (res.status === 409) {
+          const conflictDetail: SyncConflictDetail | undefined =
+            json.serverVersion && typeof json.serverVersion === "object"
+              ? {
+                  serverVersion: json.serverVersion,
+                  clientPatch: json.clientPatch ?? item.payload,
+                  changedFields: Array.isArray(json.changedFields)
+                    ? json.changedFields
+                    : [],
+                }
+              : undefined;
+
           await store.update(item.id, {
             status: "conflict",
-            lastError: json.error ?? "Conflict (HTTP 409)",
+            syncLeaseUntilMs: undefined,
+            attemptId: undefined,
+            conflictDetail,
+            lastError:
+              json.error ??
+              "This record changed on another device. Review conflict before saving.",
           });
           conflicts++;
           continue;
@@ -265,6 +413,8 @@ export async function replayOfflineQueue(options?: {
         ) {
           await store.update(item.id, {
             status: "failed",
+            syncLeaseUntilMs: undefined,
+            attemptId: undefined,
             lastError: json.error ?? `HTTP ${res.status}`,
           });
           failed++;
@@ -276,6 +426,8 @@ export async function replayOfflineQueue(options?: {
           await store.update(item.id, {
             status: "failed",
             retryCount: nextRetry,
+            syncLeaseUntilMs: undefined,
+            attemptId: undefined,
             lastError: `Stopped after ${OFFLINE_MAX_RETRIES} retries (${res.status}).`,
           });
         } else {
@@ -284,6 +436,8 @@ export async function replayOfflineQueue(options?: {
             status: "pending",
             retryCount: nextRetry,
             nextRetryAtMs: nowMs + delayMs,
+            syncLeaseUntilMs: undefined,
+            attemptId: undefined,
             lastError: json.error ?? `Transient server error (${res.status})`,
           });
         }
@@ -294,6 +448,8 @@ export async function replayOfflineQueue(options?: {
           await store.update(item.id, {
             status: "failed",
             retryCount: nextRetry,
+            syncLeaseUntilMs: undefined,
+            attemptId: undefined,
             lastError: `Stopped after ${OFFLINE_MAX_RETRIES} network failures.`,
           });
         } else {
@@ -302,12 +458,18 @@ export async function replayOfflineQueue(options?: {
             status: "pending",
             retryCount: nextRetry,
             nextRetryAtMs: nowMs + delayMs,
+            syncLeaseUntilMs: undefined,
+            attemptId: undefined,
             lastError:
               err instanceof Error ? err.message : "Network unavailable",
           });
         }
         failed++;
       }
+    }
+
+    if (!isCustomTest) {
+      notifyQueueChanged();
     }
 
     return {
@@ -320,8 +482,8 @@ export async function replayOfflineQueue(options?: {
     };
   };
 
-  if (!options?.store && !options?.fetchImpl) {
-    inFlightReplay = run().finally(() => {
+  if (!isCustomTest) {
+    inFlightReplay = withCrossTabLock(true, run).finally(() => {
       inFlightReplay = null;
     });
     return inFlightReplay;
@@ -343,11 +505,51 @@ export async function resumeAuthRequiredMutations(
     ) {
       await store.update(item.id, {
         status: "pending",
+        syncLeaseUntilMs: undefined,
+        attemptId: undefined,
         lastError: null,
         nextRetryAtMs: undefined,
       });
     }
   }
+  notifyQueueChanged();
+}
+
+export async function resolveConflictKeepServer(
+  id: number,
+  store: SyncStoreAdapter = dexieAdapter
+): Promise<void> {
+  await store.remove(id);
+  notifyQueueChanged();
+}
+
+/**
+ * Re-queues a conflicted mutation strictly AFTER explicit user confirmation,
+ * binding the fresh server `updated_at` timestamp and minting a new idempotency key.
+ */
+export async function resolveConflictOverwriteMine(
+  item: SyncQueueItem,
+  freshServerUpdatedAt: string,
+  store: SyncStoreAdapter = dexieAdapter
+): Promise<void> {
+  if (item.id === undefined) return;
+  const nextPayload = {
+    ...item.payload,
+    expected_updated_at: freshServerUpdatedAt,
+  };
+  await store.update(item.id, {
+    status: "pending",
+    idempotencyKey: crypto.randomUUID(),
+    expectedUpdatedAt: freshServerUpdatedAt,
+    payload: nextPayload,
+    conflictDetail: undefined,
+    syncLeaseUntilMs: undefined,
+    attemptId: undefined,
+    retryCount: 0,
+    nextRetryAtMs: undefined,
+    lastError: null,
+  });
+  notifyQueueChanged();
 }
 
 export async function listQueuedMutations(
@@ -361,11 +563,12 @@ export async function discardQueuedMutation(
   store: SyncStoreAdapter = dexieAdapter
 ): Promise<void> {
   await store.remove(id);
+  notifyQueueChanged();
 }
 
 /**
- * Clears locally cached views, pending IndexedDB sync mutations, user-specific
- * sessionStorage markers (FIX-026), and all non-shell Cache Storage entries.
+ * Clears locally cached views, pending IndexedDB sync mutations, Focus Mode
+ * sessions, user-specific sessionStorage markers (FIX-026), and non-shell caches.
  */
 export async function clearOfflineWorkspaceData(): Promise<void> {
   const db = getOfflineDb();
@@ -373,6 +576,7 @@ export async function clearOfflineWorkspaceData(): Promise<void> {
     await db.syncQueue.clear();
     await db.cachedViews.clear();
   }
+  clearAllFocusSessions();
 
   if (typeof window !== "undefined") {
     try {
@@ -430,6 +634,6 @@ export async function clearOfflineWorkspaceData(): Promise<void> {
       // Cache API is optional / unavailable in some browser contexts
     }
 
-    window.dispatchEvent(new Event("lifeos:queue-updated"));
+    notifyQueueChanged();
   }
 }

@@ -5,17 +5,20 @@ export class AppHttpError extends Error {
   status: number;
   code: string;
   retryAfterSeconds?: number;
+  details?: Record<string, unknown>;
 
   constructor(
     message: string,
     status = 400,
     code = "BAD_REQUEST",
-    retryAfterSeconds?: number
+    retryAfterSeconds?: number,
+    details?: Record<string, unknown>
   ) {
     super(message);
     this.status = status;
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.details = details;
   }
 }
 
@@ -55,7 +58,7 @@ export function toSafeErrorResponse(error: unknown) {
       headers["Retry-After"] = String(Math.ceil(error.retryAfterSeconds));
     }
     return NextResponse.json(
-      { error: error.message, code: error.code },
+      { error: error.message, code: error.code, ...(error.details ?? {}) },
       { status: error.status, headers }
     );
   }

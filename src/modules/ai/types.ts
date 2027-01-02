@@ -30,6 +30,13 @@ export interface SafeAiConnectionDTO {
   updated_at: string;
 }
 
+export interface AiConsentScopes {
+  nutrition: boolean;
+  wellness: boolean;
+  reflections: boolean;
+  finance: boolean;
+}
+
 export interface AiPreferencesRow {
   id: string;
   user_id: string;
@@ -38,6 +45,7 @@ export interface AiPreferencesRow {
   preferred_model_id: string;
   allow_insights_on_dashboard: boolean;
   auto_apply_mutations?: boolean;
+  consent_scopes?: AiConsentScopes;
   created_at: string;
   updated_at: string;
 }
@@ -118,8 +126,10 @@ export interface AiUndoSnapshot {
 
 export type PendingAiActionStatus =
   | "pending"
+  | "confirming"
   | "confirmed"
   | "discarded"
+  | "reverting"
   | "reverted"
   | "failed";
 

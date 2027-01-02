@@ -213,6 +213,12 @@ function defaultAiPreferences(userId: string): AiPreferencesRow {
     preferred_model_id: PROVIDER_MODEL_CATALOG.google.defaultModel,
     allow_insights_on_dashboard: false,
     auto_apply_mutations: false,
+    consent_scopes: {
+      nutrition: false,
+      wellness: false,
+      reflections: false,
+      finance: false,
+    },
     created_at: now,
     updated_at: now,
   };
@@ -231,6 +237,12 @@ export async function getAiPreferences(
       return {
         ...row,
         auto_apply_mutations: row.auto_apply_mutations ?? false,
+        consent_scopes: {
+          nutrition: row.consent_scopes?.nutrition ?? false,
+          wellness: row.consent_scopes?.wellness ?? false,
+          reflections: row.consent_scopes?.reflections ?? false,
+          finance: row.consent_scopes?.finance ?? false,
+        },
       };
     }
     const def = defaultAiPreferences(userId);
@@ -247,6 +259,12 @@ export async function getAiPreferences(
     return {
       ...existing,
       auto_apply_mutations: existing.auto_apply_mutations ?? false,
+      consent_scopes: {
+        nutrition: existing.consent_scopes?.nutrition ?? false,
+        wellness: existing.consent_scopes?.wellness ?? false,
+        reflections: existing.consent_scopes?.reflections ?? false,
+        finance: existing.consent_scopes?.finance ?? false,
+      },
     };
   }
   return mutateHarnessCollection<AiPreferencesRow>(
@@ -696,6 +714,114 @@ async function getAiMessageById(
   return null;
 }
 
+async function claimPendingActionsInMessage(
+  userId: string,
+  messageId: string,
+  actionId: string,
+  targetStatus: "pending" | "confirmed"
+): Promise<{
+  msg: AiMessageRow;
+  claimedIds: string[];
+}> {
+  if (isFirebaseConfigured()) {
+    const db = getAdminDb();
+    if (!db) throw new AppHttpError("Firestore unavailable.", 503);
+    const ref = db
+      .collection("users")
+      .doc(userId)
+      .collection("ai_messages")
+      .doc(messageId);
+    return db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) {
+        throw new AppHttpError("Assistant message not found.", 404, "NOT_FOUND");
+      }
+      const row = snap.data() as AiMessageRow;
+      const pending = row.pending_confirmation ?? [];
+      if (actionId !== "all") {
+        const idx = pending.findIndex((a) => a.actionId === actionId);
+        if (idx === -1) {
+          throw new AppHttpError(
+            targetStatus === "pending"
+              ? "Pending confirmation action not found."
+              : "Action not found.",
+            404,
+            "NOT_FOUND"
+          );
+        }
+        const current = pending[idx]!;
+        if (current.status !== targetStatus) {
+          return { msg: row, claimedIds: [] };
+        }
+        const nextPending = pending.map((a, i) =>
+          i === idx
+            ? {
+                ...a,
+                status: (targetStatus === "pending"
+                  ? "confirming"
+                  : "reverting") as PendingConfirmationAction["status"],
+              }
+            : a
+        );
+        tx.update(ref, { pending_confirmation: nextPending });
+        return {
+          msg: { ...row, pending_confirmation: nextPending },
+          claimedIds: [actionId],
+        };
+      }
+      const claimedIds: string[] = [];
+      const nextPending = pending.map((a) => {
+        if (
+          a.status === targetStatus &&
+          (targetStatus === "pending" || Boolean(a.undoSnapshot))
+        ) {
+          claimedIds.push(a.actionId);
+          return {
+            ...a,
+            status: (targetStatus === "pending"
+              ? "confirming"
+              : "reverting") as PendingConfirmationAction["status"],
+          };
+        }
+        return a;
+      });
+      if (claimedIds.length > 0) {
+        tx.update(ref, { pending_confirmation: nextPending });
+      }
+      return { msg: { ...row, pending_confirmation: nextPending }, claimedIds };
+    });
+  }
+
+  const msg = await getAiMessageById(userId, messageId);
+  if (!msg) {
+    throw new AppHttpError("Assistant message not found.", 404, "NOT_FOUND");
+  }
+  const claimedIds: string[] = [];
+  if (actionId !== "all") {
+    const target = msg.pending_confirmation.find((a) => a.actionId === actionId);
+    if (!target) {
+      throw new AppHttpError(
+        targetStatus === "pending"
+          ? "Pending confirmation action not found."
+          : "Action not found.",
+        404,
+        "NOT_FOUND"
+      );
+    }
+    if (target.status === targetStatus) claimedIds.push(actionId);
+  } else {
+    for (const a of msg.pending_confirmation) {
+      if (
+        a.status === targetStatus &&
+        (targetStatus === "pending" || Boolean(a.undoSnapshot))
+      ) {
+        claimedIds.push(a.actionId);
+      }
+    }
+  }
+  return { msg, claimedIds };
+}
+
 async function persistUpdatedMessagePending(
   userId: string,
   messageId: string,
@@ -704,10 +830,22 @@ async function persistUpdatedMessagePending(
 ): Promise<void> {
   if (isFirebaseConfigured()) {
     const db = getAdminDb();
-    const patch: Record<string, unknown> = { pending_confirmation: nextPending };
-    if (autoEnabledModules?.length) {
-      const existing = await getAiMessageById(userId, messageId);
-      if (existing?.meta) {
+    if (!db) throw new AppHttpError("Firestore unavailable.", 503);
+    const ref = db
+      .collection("users")
+      .doc(userId)
+      .collection("ai_messages")
+      .doc(messageId);
+    const updatesById = new Map(nextPending.map((a) => [a.actionId, a]));
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return;
+      const existing = snap.data() as AiMessageRow;
+      const merged = (existing.pending_confirmation ?? []).map(
+        (cur) => updatesById.get(cur.actionId) ?? cur
+      );
+      const patch: Record<string, unknown> = { pending_confirmation: merged };
+      if (autoEnabledModules?.length && existing.meta) {
         patch.meta = {
           ...existing.meta,
           autoEnabledModules: Array.from(
@@ -718,20 +856,19 @@ async function persistUpdatedMessagePending(
           ),
         };
       }
-    }
-    await db
-      ?.collection("users")
-      .doc(userId)
-      .collection("ai_messages")
-      .doc(messageId)
-      .update(patch);
+      tx.update(ref, patch);
+    });
     return;
   }
 
   if (isLocalHarnessAllowed()) {
+    const updatesById = new Map(nextPending.map((a) => [a.actionId, a]));
     mutateHarnessCollection<AiMessageRow>("ai_messages", userId, (rows) => ({
       nextRows: rows.map((r) => {
         if (r.id === messageId && r.user_id === userId) {
+          const merged = (r.pending_confirmation ?? []).map(
+            (cur) => updatesById.get(cur.actionId) ?? cur
+          );
           const nextMeta =
             r.meta && autoEnabledModules?.length
               ? {
@@ -746,7 +883,7 @@ async function persistUpdatedMessagePending(
               : r.meta;
           return {
             ...r,
-            pending_confirmation: nextPending,
+            pending_confirmation: merged,
             ...(nextMeta ? { meta: nextMeta } : {}),
           };
         }
@@ -1512,6 +1649,7 @@ async function executeSingleAiMutation(
         userId,
         {
           wallet_id: args.wallet_id ?? null,
+          destination_wallet_id: args.destination_wallet_id ?? null,
           budget_id: args.budget_id ?? null,
           type: args.type,
           status: args.status,
@@ -2442,6 +2580,7 @@ async function undoSingleAiMutation(
         const prev = snap.previousData as unknown as TransactionRow;
         await updateTransaction(userId, snap.entityId, {
           wallet_id: prev.wallet_id,
+          destination_wallet_id: prev.destination_wallet_id ?? null,
           budget_id: prev.budget_id,
           type: prev.type,
           status: prev.status,
@@ -2451,6 +2590,7 @@ async function undoSingleAiMutation(
           payment_method: prev.payment_method,
           merchant_or_title: prev.merchant_or_title,
           notes: prev.notes,
+          receipt_path: prev.receipt_path ?? null,
           occurred_at: prev.occurred_at,
         });
         break;
@@ -2459,6 +2599,7 @@ async function undoSingleAiMutation(
         const prev = snap.previousData as unknown as TransactionRow;
         await createTransaction(userId, {
           wallet_id: prev.wallet_id,
+          destination_wallet_id: prev.destination_wallet_id ?? null,
           budget_id: prev.budget_id,
           type: prev.type,
           status: prev.status,
@@ -2469,6 +2610,8 @@ async function undoSingleAiMutation(
           merchant_or_title: prev.merchant_or_title,
           notes: prev.notes,
           source_module: prev.source_module,
+          source_id: prev.source_id ?? null,
+          receipt_path: prev.receipt_path ?? null,
           occurred_at: prev.occurred_at,
         });
         break;
@@ -3132,10 +3275,13 @@ export async function confirmOrDiscardAiAction(
   createdId?: string;
   autoEnabledModules?: ModuleKey[];
 }> {
-  const msg = await getAiMessageById(userId, input.messageId);
-  if (!msg) {
-    throw new AppHttpError("Assistant message not found.", 404, "NOT_FOUND");
-  }
+  const { msg, claimedIds } = await claimPendingActionsInMessage(
+    userId,
+    input.messageId,
+    input.actionId,
+    "pending"
+  );
+  const claimedSet = new Set(claimedIds);
 
   // Batch confirm/discard all pending actions on this message
   if (input.actionId === "all") {
@@ -3143,7 +3289,7 @@ export async function confirmOrDiscardAiAction(
     const nextPending: PendingConfirmationAction[] = [];
 
     for (const act of msg.pending_confirmation) {
-      if (act.status !== "pending") {
+      if (!claimedSet.has(act.actionId)) {
         nextPending.push(act);
         continue;
       }
@@ -3171,12 +3317,14 @@ export async function confirmOrDiscardAiAction(
     }
 
     const enabledArr = Array.from(autoEnabledSet);
-    await persistUpdatedMessagePending(
-      userId,
-      input.messageId,
-      nextPending,
-      enabledArr
-    );
+    if (claimedIds.length > 0) {
+      await persistUpdatedMessagePending(
+        userId,
+        input.messageId,
+        nextPending.filter((a) => claimedSet.has(a.actionId)),
+        enabledArr
+      );
+    }
 
     const first = nextPending[0];
     if (!first) {
@@ -3206,7 +3354,7 @@ export async function confirmOrDiscardAiAction(
     );
   }
 
-  if (target.status !== "pending") {
+  if (!claimedSet.has(target.actionId)) {
     return { action: target, createdId: target.resultEntityId };
   }
 
@@ -3217,25 +3365,28 @@ export async function confirmOrDiscardAiAction(
   if (input.decision === "discard") {
     updatedAction = { ...target, status: "discarded" };
   } else {
-    const outcome = await executeSingleAiMutation(userId, target);
-    createdId = outcome.createdId;
-    autoEnabledModules = outcome.autoEnabledModules;
-    updatedAction = {
-      ...target,
-      status: "confirmed",
-      resultEntityId: createdId,
-      undoSnapshot: outcome.undoSnapshot,
-    };
+    try {
+      const outcome = await executeSingleAiMutation(userId, target);
+      createdId = outcome.createdId;
+      autoEnabledModules = outcome.autoEnabledModules;
+      updatedAction = {
+        ...target,
+        status: "confirmed",
+        resultEntityId: createdId,
+        undoSnapshot: outcome.undoSnapshot,
+      };
+    } catch (err) {
+      await persistUpdatedMessagePending(userId, input.messageId, [
+        { ...target, status: "pending" },
+      ]);
+      throw err;
+    }
   }
-
-  const nextPending = msg.pending_confirmation.map((a) =>
-    a.actionId === input.actionId ? updatedAction : a
-  );
 
   await persistUpdatedMessagePending(
     userId,
     input.messageId,
-    nextPending,
+    [updatedAction],
     autoEnabledModules
   );
 
@@ -3252,10 +3403,13 @@ export async function undoAiAction(
   actions: PendingConfirmationAction[];
   revertedCount: number;
 }> {
-  const msg = await getAiMessageById(userId, input.messageId);
-  if (!msg) {
-    throw new AppHttpError("Assistant message not found.", 404, "NOT_FOUND");
-  }
+  const { msg, claimedIds } = await claimPendingActionsInMessage(
+    userId,
+    input.messageId,
+    input.actionId,
+    "confirmed"
+  );
+  const claimedSet = new Set(claimedIds);
 
   if (input.actionId !== "all") {
     const target = msg.pending_confirmation.find(
@@ -3264,14 +3418,22 @@ export async function undoAiAction(
     if (!target) {
       throw new AppHttpError("Action not found.", 404, "NOT_FOUND");
     }
-    if (target.status !== "confirmed") {
+    if (!claimedSet.has(target.actionId)) {
       return { actions: msg.pending_confirmation, revertedCount: 0 };
     }
-    const reverted = await undoSingleAiMutation(userId, target);
+    let reverted: PendingConfirmationAction;
+    try {
+      reverted = await undoSingleAiMutation(userId, target);
+    } catch (err) {
+      await persistUpdatedMessagePending(userId, input.messageId, [
+        { ...target, status: "confirmed" },
+      ]);
+      throw err;
+    }
     const nextPending = msg.pending_confirmation.map((a) =>
       a.actionId === input.actionId ? reverted : a
     );
-    await persistUpdatedMessagePending(userId, input.messageId, nextPending);
+    await persistUpdatedMessagePending(userId, input.messageId, [reverted]);
     return {
       actions: nextPending,
       revertedCount: reverted.status === "reverted" ? 1 : 0,
@@ -3280,17 +3442,21 @@ export async function undoAiAction(
 
   // Undo all confirmed actions in reverse execution order
   const working = [...msg.pending_confirmation];
+  const touched: PendingConfirmationAction[] = [];
   let revertedCount = 0;
   for (let i = working.length - 1; i >= 0; i--) {
     const item = working[i]!;
-    if (item.status === "confirmed" && item.undoSnapshot) {
+    if (claimedSet.has(item.actionId) && item.undoSnapshot) {
       const updated = await undoSingleAiMutation(userId, item);
       if (updated.status === "reverted") revertedCount++;
       working[i] = updated;
+      touched.push(updated);
     }
   }
 
-  await persistUpdatedMessagePending(userId, input.messageId, working);
+  if (touched.length > 0) {
+    await persistUpdatedMessagePending(userId, input.messageId, touched);
+  }
   return { actions: working, revertedCount };
 }
 

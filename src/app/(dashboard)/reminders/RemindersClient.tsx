@@ -12,6 +12,7 @@ import {
   Select,
   StatusBanner,
 } from "@/components/ui/primitives";
+import { formatRecurrenceLabel } from "@/lib/format/labels";
 import { apiMutate } from "@/lib/client/api";
 import {
   formatUtcInUserTz,
@@ -228,7 +229,7 @@ export function RemindersClient({
                   </div>
                   <p className="mt-1 text-xs text-[var(--text-muted)]">
                     {formatUtcInUserTz(rem.remind_at, timezone)}
-                    {rem.rrule_text ? ` · ${rem.rrule_text}` : ""}
+                    {rem.rrule_text ? ` · ${formatRecurrenceLabel(rem.rrule_text)}` : ""}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">

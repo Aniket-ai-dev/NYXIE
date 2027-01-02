@@ -19,10 +19,10 @@ export function FoodLogClient({ foods }: { foods: FoodItemRow[] }) {
   const [foodName, setFoodName] = useState("");
   const [mealSlot, setMealSlot] = useState<MealSlot>("lunch");
   const [servings, setServings] = useState("1");
-  const [calories, setCalories] = useState("350");
-  const [protein, setProtein] = useState("15");
-  const [carbs, setCarbs] = useState("45");
-  const [fat, setFat] = useState("10");
+  const [calories, setCalories] = useState("");
+  const [protein, setProtein] = useState("");
+  const [carbs, setCarbs] = useState("");
+  const [fat, setFat] = useState("");
   const [isEstimated, setIsEstimated] = useState(true);
   const [saveToCatalogue, setSaveToCatalogue] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -159,6 +159,7 @@ export function FoodLogClient({ foods }: { foods: FoodItemRow[] }) {
               id="log-kcal"
               type="number"
               min={0}
+              placeholder="e.g. 350"
               value={calories}
               onChange={(e) => setCalories(e.target.value)}
             />
@@ -169,6 +170,7 @@ export function FoodLogClient({ foods }: { foods: FoodItemRow[] }) {
               id="log-p"
               type="number"
               min={0}
+              placeholder="e.g. 15"
               value={protein}
               onChange={(e) => setProtein(e.target.value)}
             />
@@ -179,6 +181,7 @@ export function FoodLogClient({ foods }: { foods: FoodItemRow[] }) {
               id="log-c"
               type="number"
               min={0}
+              placeholder="e.g. 45"
               value={carbs}
               onChange={(e) => setCarbs(e.target.value)}
             />
@@ -189,6 +192,7 @@ export function FoodLogClient({ foods }: { foods: FoodItemRow[] }) {
               id="log-f"
               type="number"
               min={0}
+              placeholder="e.g. 10"
               value={fat}
               onChange={(e) => setFat(e.target.value)}
             />

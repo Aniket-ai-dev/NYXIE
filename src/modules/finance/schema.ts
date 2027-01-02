@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isSupportedCurrencyCode } from "@/lib/money";
+import { entityIdSchema } from "@/lib/validation/ids";
 
 const currencySchema = z
   .string()
@@ -48,7 +49,7 @@ export const createBudgetSchema = z.object({
       z.object({
         name: z.string().trim().min(1).max(60),
         allocated_minor: z.number().int().min(0).safe(),
-        color: z.string().trim().max(20).default("#A93420"),
+        color: z.string().trim().max(20).default("#F4D738"),
       })
     )
     .optional(),
@@ -57,10 +58,10 @@ export const createBudgetSchema = z.object({
 export const updateBudgetSchema = createBudgetSchema.partial();
 
 const baseTransactionFields = {
-  wallet_id: z.string().uuid().nullable().optional(),
-  destination_wallet_id: z.string().uuid().nullable().optional(),
-  budget_id: z.string().uuid().nullable().optional(),
-  category_id: z.string().uuid().nullable().optional(),
+  wallet_id: entityIdSchema.nullable().optional(),
+  destination_wallet_id: entityIdSchema.nullable().optional(),
+  budget_id: entityIdSchema.nullable().optional(),
+  category_id: entityIdSchema.nullable().optional(),
   type: z.enum(["income", "expense", "transfer"]),
   status: z.enum(["planned", "reserved", "actual", "cancelled"]).default("actual"),
   amount_minor: z.number().int().min(0).safe(),
@@ -69,8 +70,10 @@ const baseTransactionFields = {
   payment_method: z.string().trim().min(1).max(40).default("upi"),
   merchant_or_title: z.string().trim().min(1).max(140),
   notes: z.string().trim().max(1000).default(""),
-  source_module: z.enum(["manual", "ration", "recurring", "ai"]).default("manual"),
-  source_id: z.string().uuid().nullable().optional(),
+  source_module: z
+    .enum(["manual", "ration", "recurring", "ai", "savings"])
+    .default("manual"),
+  source_id: entityIdSchema.nullable().optional(),
   receipt_path: receiptPathSchema.nullable().optional(),
   occurred_at: z.string().datetime().optional(),
 };
@@ -108,7 +111,10 @@ export const createTransactionSchema = z
   });
 
 export const updateTransactionSchema = z
-  .object(baseTransactionFields)
+  .object({
+    ...baseTransactionFields,
+    expected_updated_at: z.string().datetime().optional(),
+  })
   .partial()
   .superRefine((val, ctx) => {
     if (
@@ -125,8 +131,8 @@ export const updateTransactionSchema = z
   });
 
 export const createRecurringSchema = z.object({
-  wallet_id: z.string().uuid().nullable().optional(),
-  budget_id: z.string().uuid().nullable().optional(),
+  wallet_id: entityIdSchema.nullable().optional(),
+  budget_id: entityIdSchema.nullable().optional(),
   type: z.enum(["income", "expense"]),
   amount_minor: z.number().int().positive().safe(),
   currency: currencySchema.default("INR"),

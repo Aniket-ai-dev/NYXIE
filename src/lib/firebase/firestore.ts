@@ -6,6 +6,8 @@ import type {
   Transaction,
 } from "firebase-admin/firestore";
 
+export const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
 export function userDoc(db: Firestore, userId: string): DocumentReference {
   return db.collection("users").doc(userId);
 }
@@ -44,6 +46,10 @@ export function idempotencyDoc(
   return userCollection(db, userId, "_idempotency").doc(
     hashIdempotencyKey(key)
   );
+}
+
+export function buildIdempotencyExpiryDate(nowMs: number = Date.now()): Date {
+  return new Date(nowMs + IDEMPOTENCY_TTL_MS);
 }
 
 /**
@@ -96,9 +102,11 @@ export async function runIdempotentCreate<T extends { id: string }>(
         `${params.collectionName}:${params.idempotencyKey}`
       );
       tx.set(idemRef, {
+        method: "POST",
         entityCollection: params.collectionName,
         entityId: row.id,
         created_at: new Date().toISOString(),
+        expiresAt: buildIdempotencyExpiryDate(),
       });
     }
 
@@ -107,5 +115,46 @@ export async function runIdempotentCreate<T extends { id: string }>(
     }
 
     return { row, deduplicated: false };
+  });
+}
+
+/**
+ * Checks/records a SHA-256 hashed idempotency entry with a 30-day expiresAt
+ * inside an existing Firestore transaction for PATCH/DELETE endpoints.
+ */
+export async function readIdempotencyRecord(
+  tx: Transaction,
+  db: Firestore,
+  userId: string,
+  scope: string,
+  idempotencyKey?: string | null
+): Promise<{ response?: unknown; entityId?: string } | null> {
+  if (!idempotencyKey) return null;
+  const ref = idempotencyDoc(db, userId, `${scope}:${idempotencyKey}`);
+  const snap = await tx.get(ref);
+  if (!snap.exists) return null;
+  return snap.data() as { response?: unknown; entityId?: string };
+}
+
+export function writeIdempotencyRecord(
+  tx: Transaction,
+  db: Firestore,
+  userId: string,
+  scope: string,
+  method: "POST" | "PATCH" | "DELETE",
+  entityCollection: string,
+  entityId: string,
+  idempotencyKey?: string | null,
+  response?: unknown
+): void {
+  if (!idempotencyKey) return;
+  const ref = idempotencyDoc(db, userId, `${scope}:${idempotencyKey}`);
+  tx.set(ref, {
+    method,
+    entityCollection,
+    entityId,
+    ...(response !== undefined ? { response } : {}),
+    created_at: new Date().toISOString(),
+    expiresAt: buildIdempotencyExpiryDate(),
   });
 }
