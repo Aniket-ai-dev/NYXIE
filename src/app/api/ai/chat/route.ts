@@ -4,6 +4,8 @@ import { requireApiContext } from "@/lib/security/api-guard";
 import { toSafeErrorResponse } from "@/lib/security/sanitize";
 import { runAssistantTurn } from "@/modules/ai/service";
 
+export const maxDuration = 120;
+
 const chatBodySchema = z.object({
   message: z.string().trim().min(1).max(4000),
   executionMode: z.enum(["auto", "preview"]).optional(),

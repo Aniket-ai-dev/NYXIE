@@ -86,6 +86,23 @@ export function AssistantClient({
   );
   const isLlmReady = preferences.ai_enabled && Boolean(activeConnection);
 
+  async function readJsonSafe(
+    res: Response
+  ): Promise<{ error?: string }> {
+    const text = await res.text();
+    if (!text) return {};
+    try {
+      return JSON.parse(text) as { error?: string };
+    } catch {
+      return {
+        error:
+          res.status === 504
+            ? "The AI provider timed out before responding. Please retry or switch to another active model in AI Provider Config."
+            : `Request failed (HTTP ${res.status || 500}). Please try again.`,
+      };
+    }
+  }
+
   async function submitPrompt() {
     if (!prompt.trim() || sending) return;
     setError(null);
@@ -95,13 +112,22 @@ export function AssistantClient({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: prompt, executionMode }),
+        signal: AbortSignal.timeout(110_000),
       });
-      const json = (await res.json()) as { error?: string };
+      const json = await readJsonSafe(res);
       if (!res.ok) throw new Error(json.error ?? "Assistant request failed.");
       setPrompt("");
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not send message.");
+      if (err instanceof Error && err.name === "TimeoutError") {
+        setError(
+          "The AI request timed out before finishing. Try again or switch to another active model in Manage Keys & Usage."
+        );
+      } else {
+        setError(
+          err instanceof Error ? err.message : "Could not send message."
+        );
+      }
     } finally {
       setSending(false);
     }
@@ -126,7 +152,7 @@ export function AssistantClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messageId, actionId, decision }),
       });
-      const json = (await res.json()) as { error?: string };
+      const json = await readJsonSafe(res);
       if (!res.ok) throw new Error(json.error ?? "Confirmation failed.");
       router.refresh();
     } catch (err) {
@@ -146,7 +172,7 @@ export function AssistantClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messageId, actionId }),
       });
-      const json = (await res.json()) as { error?: string };
+      const json = await readJsonSafe(res);
       if (!res.ok) throw new Error(json.error ?? "Undo failed.");
       router.refresh();
     } catch (err) {

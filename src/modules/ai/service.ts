@@ -2926,7 +2926,7 @@ function getProviderErrorRawMessage(err: unknown): string {
   return "";
 }
 
-function isModelUnavailableError(err: unknown): boolean {
+export function isModelUnavailableError(err: unknown): boolean {
   const status = getProviderErrorStatus(err);
   const msg = getProviderErrorRawMessage(err).toLowerCase();
   return (
@@ -2937,7 +2937,25 @@ function isModelUnavailableError(err: unknown): boolean {
   );
 }
 
-function formatSafeProviderError(
+export function isTransientProviderError(err: unknown): boolean {
+  const status = getProviderErrorStatus(err);
+  const msg = getProviderErrorRawMessage(err).toLowerCase();
+  return (
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    status === 529 ||
+    (err instanceof Error &&
+      (err.name === "TimeoutError" || err.name === "AbortError")) ||
+    /high demand|overloaded|temporarily unavailable|try again later|timed out|timeout|aborted|fetch failed|econnreset/i.test(
+      msg
+    )
+  );
+}
+
+export function formatSafeProviderError(
   err: unknown,
   provider: AiProviderName,
   modelId: string
@@ -2961,6 +2979,22 @@ function formatSafeProviderError(
     )
   ) {
     return `${provider.toUpperCase()} rejected your API key (HTTP ${status ?? 401}). Verify or rotate your key in Settings -> AI Provider Config.`;
+  }
+
+  if (
+    (err instanceof Error &&
+      (err.name === "TimeoutError" || err.name === "AbortError")) ||
+    /timed out|timeout|aborted/i.test(lower)
+  ) {
+    return `${provider.toUpperCase()} (${modelId}) timed out before responding. Please retry or switch to another active model in Settings -> AI Provider Config.`;
+  }
+
+  if (
+    status === 503 ||
+    status === 529 ||
+    /high demand|overloaded|temporarily unavailable/i.test(lower)
+  ) {
+    return `${provider.toUpperCase()} (${modelId}) is temporarily experiencing high demand. Please retry shortly or switch to another active model in Settings -> AI Provider Config.`;
   }
 
   if (status === 429 || /quota|rate limit|resource_exhausted/i.test(lower)) {
@@ -3137,7 +3171,7 @@ export async function runAssistantTurn(
         `Live workspace context: ${workspace.promptContextText}`,
       ].join(" ");
 
-      const invokeLlm = async (targetModelId: string) => {
+      const invokeLlm = async (targetModelId: string, timeoutMs = 45_000) => {
         const model = connection
           ? buildProviderLanguageModel(connection, undefined, targetModelId)
           : resolveServerEnvLanguageModel(
@@ -3150,28 +3184,49 @@ export async function runAssistantTurn(
           messages: [...historyMessages, { role: "user", content: cleanPrompt }],
           tools,
           stopWhen: stepCountIs(15),
+          maxRetries: 1,
+          abortSignal: AbortSignal.timeout(timeoutMs),
         });
       };
 
       let result;
       try {
-        result = await invokeLlm(modelLabel);
+        result = await invokeLlm(modelLabel, 45_000);
       } catch (primaryErr) {
-        if (!isModelUnavailableError(primaryErr)) {
+        const unavailable = isModelUnavailableError(primaryErr);
+        const transient = isTransientProviderError(primaryErr);
+        if (!unavailable && !transient) {
           throw primaryErr;
         }
         const activeProvider = providerLabel as AiProviderName;
+        const catalogCandidates = PROVIDER_MODEL_CATALOG[activeProvider].models.filter(
+          (m) => m !== modelLabel
+        );
         let fallbackModelId =
-          LEGACY_MODEL_FALLBACKS[modelLabel] ??
-          PROVIDER_MODEL_CATALOG[activeProvider].defaultModel;
+          LEGACY_MODEL_FALLBACKS[modelLabel] &&
+          LEGACY_MODEL_FALLBACKS[modelLabel] !== modelLabel
+            ? LEGACY_MODEL_FALLBACKS[modelLabel]!
+            : PROVIDER_MODEL_CATALOG[activeProvider].defaultModel !== modelLabel
+              ? PROVIDER_MODEL_CATALOG[activeProvider].defaultModel
+              : (catalogCandidates[0] ?? modelLabel);
 
-        if (connection && fallbackModelId === modelLabel) {
+        if (connection) {
           const liveModels = await fetchAvailableModelsForApiKey(
             activeProvider,
             decryptConnectionApiKey(connection)
           );
-          fallbackModelId =
-            liveModels.find((m) => m !== modelLabel) ?? fallbackModelId;
+          if (liveModels.length > 0) {
+            // Prefer a stable flash/haiku/mini model when falling back from an overloaded or missing model
+            const preferredLive = liveModels.find(
+              (m) =>
+                m !== modelLabel &&
+                /2\.5-flash|flash-preview|haiku|mini/i.test(m)
+            );
+            fallbackModelId =
+              preferredLive ??
+              liveModels.find((m) => m !== modelLabel) ??
+              fallbackModelId;
+          }
         }
 
         if (!fallbackModelId || fallbackModelId === modelLabel) {
@@ -3181,11 +3236,11 @@ export async function runAssistantTurn(
         // Reset partial tool collectors before clean retry on fallback model
         pendingCollector.length = 0;
         usedToolNames.length = 0;
-        result = await invokeLlm(fallbackModelId);
+        result = await invokeLlm(fallbackModelId, 45_000);
         modelLabel = fallbackModelId;
 
-        // Persist the working fallback model so future turns succeed immediately
-        if (prefs.preferred_provider === activeProvider) {
+        // Only overwrite the saved preferred model when the primary model is permanently unavailable/deprecated.
+        if (unavailable && prefs.preferred_provider === activeProvider) {
           await saveAiPreferences(userId, {
             ai_enabled: prefs.ai_enabled,
             preferred_provider: activeProvider,

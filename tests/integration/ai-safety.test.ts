@@ -19,7 +19,9 @@ import { listTasks } from "@/modules/routine/service";
 import {
   buildWorkspaceContext,
   confirmOrDiscardAiAction,
+  formatSafeProviderError,
   getAiPreferences,
+  isTransientProviderError,
   listSafeAiConnections,
   saveAiPreferences,
   saveEncryptedAiConnection,
@@ -357,5 +359,25 @@ describe("AI BYOK encryption, tool authorization, and confirmation safety", () =
     });
     const preserved = await getAiPreferences(userA);
     expect(preserved.consent_scopes).toEqual(financeOnly);
+  });
+
+  it("classifies transient overload/timeout errors and returns readable messages without leaking raw provider crashes", () => {
+    const highDemand = Object.assign(
+      new Error("This model is currently experiencing high demand."),
+      { statusCode: 503 }
+    );
+    expect(isTransientProviderError(highDemand)).toBe(true);
+    expect(
+      formatSafeProviderError(highDemand, "google", "gemini-3.8-flash")
+    ).toMatch(/high demand/i);
+
+    const timeoutErr = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    expect(isTransientProviderError(timeoutErr)).toBe(true);
+    expect(
+      formatSafeProviderError(timeoutErr, "google", "gemini-3.8-flash")
+    ).toMatch(/timed out/i);
+
+    const authErr = Object.assign(new Error("Invalid API key"), { statusCode: 401 });
+    expect(isTransientProviderError(authErr)).toBe(false);
   });
 });
